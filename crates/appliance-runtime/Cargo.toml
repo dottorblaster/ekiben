@@ -1,0 +1,8 @@
+[package]
+name = "appliance-runtime"
+description = "microVM lifecycle management for appliance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
