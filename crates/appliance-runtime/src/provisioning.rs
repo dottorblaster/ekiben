@@ -6,22 +6,21 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use microsandbox::config::GlobalConfig;
 use microsandbox::setup::{self, InstallOptions, InstallSource};
-use microsandbox::{Context as _, LocalContext, SecretStoreMode};
+use microsandbox::{LocalContext, SecretStoreMode};
 
-pub const EMBEDDED_RUNTIME_VERSION: &str = "0.8.7";
-pub const EMBEDDED_RUNTIME_SHA256: &str =
+const EMBEDDED_RUNTIME_SHA256: &str =
     "7a7b6914f58bc0806585b128ce99b26088b2572a42be87531ef4424281b42572";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProvisionedRuntime {
-    pub home: PathBuf,
-    pub config_path: PathBuf,
-    pub msb_path: PathBuf,
-    pub libkrunfw_path: PathBuf,
+pub(crate) struct ProvisionedRuntime {
+    home: PathBuf,
+    config_path: PathBuf,
+    msb_path: PathBuf,
+    libkrunfw_path: PathBuf,
 }
 
 impl ProvisionedRuntime {
-    pub fn local_context(&self) -> Result<LocalContext> {
+    pub(crate) fn local_context(&self) -> Result<LocalContext> {
         let context = LocalContext::builder()
             .home(&self.home)
             .config_path(&self.config_path)
@@ -44,19 +43,15 @@ impl ProvisionedRuntime {
 
         Ok(context)
     }
-
-    pub fn sandboxes(&self) -> Result<microsandbox::context::Sandboxes> {
-        Ok(self.local_context()?.sandboxes())
-    }
 }
 
-pub fn default_home() -> Result<PathBuf> {
+pub(crate) fn default_home() -> Result<PathBuf> {
     let xdg_data_home = std::env::var_os("XDG_DATA_HOME");
     let home = std::env::var_os("HOME");
     private_home_from(xdg_data_home.as_deref(), home.as_deref())
 }
 
-pub async fn provision_embedded(home: &Path) -> Result<ProvisionedRuntime> {
+pub(crate) async fn provision_embedded(home: &Path) -> Result<ProvisionedRuntime> {
     if !home.is_absolute() {
         bail!(
             "private runtime home must be an absolute path: {}",

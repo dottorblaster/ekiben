@@ -1,34 +1,24 @@
 use anyhow::{Context as _, Result, bail};
-use appliance_runtime::{default_home, provision_embedded};
+use appliance_runtime::{Runtime, RuntimeConfig};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let home = default_home()?;
-    let runtime = provision_embedded(&home).await?;
-    let sandbox = runtime
-        .sandboxes()?
-        .builder("alpine-uname")
-        .image("alpine:latest")
-        .cpus(1)
-        .memory(512)
-        .replace()
-        .create()
-        .await
-        .context("failed to create alpine sandbox")?;
+    let runtime = Runtime::new(RuntimeConfig::new("alpine:latest", 1, 512)).await?;
+    let sandbox = runtime.create_sandbox().await?;
 
     let execution = async {
         let output = sandbox
             .exec("/bin/uname", ["-a"])
             .await
             .context("failed to execute /bin/uname -a")?;
-        if !output.status().success {
+        if !output.success() {
             bail!(
                 "guest command exited with code {}: {}",
-                output.status().code,
-                output.stderr()?
+                output.exit_code,
+                output.stderr
             );
         }
-        println!("{}", output.stdout()?.trim_end());
+        println!("{}", output.stdout.trim_end());
         Ok::<(), anyhow::Error>(())
     }
     .await;

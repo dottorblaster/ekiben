@@ -8,7 +8,9 @@ Initial support targets Linux x86_64 with KVM. MicroVM lifecycle management is p
 
 `appliance doctor` checks the host platform and verifies that `/dev/kvm` can be opened and used to create an empty VM.
 
-`appliance-runtime` is integrated with the Microsandbox Rust SDK for local execution. The SDK embeds the official `msb` executable and `libkrunfw` firmware archive at build time and provisions that pair into private per-user storage at runtime. The integration example is:
+`appliance-runtime` exposes a small lifecycle API for local microVM execution. `RuntimeConfig` specifies the OCI image reference, vCPU count, and memory size in MiB. `Runtime` provisions the embedded Microsandbox runtime and creates sandboxes with unique identifiers. `Sandbox` supports command execution, graceful shutdown, and destruction; dropped sandboxes clean up asynchronously.
+
+The lifecycle example is:
 
 ```bash
 cargo run -p appliance-runtime --example alpine_uname
@@ -77,7 +79,7 @@ The archive contains `msb` and `libkrunfw.so.5.6.1`. `.cargo/config.toml` sets `
 
 ### Runtime provisioning and artifact locations
 
-At runtime, `appliance_runtime::provision_embedded(&home)` calls `microsandbox::setup::install_runtime` with `InstallSource::EmbeddedArchive` and verifies the archive SHA-256 before extraction. It never selects `InstallSource::ReleaseDownload`. The extracted files are published into the Microsandbox home layout:
+At runtime, provisioning calls `microsandbox::setup::install_runtime` with `InstallSource::EmbeddedArchive` and verifies the archive SHA-256 before extraction. It never selects `InstallSource::ReleaseDownload`. The extracted files are published into the Microsandbox home layout:
 
 - `<home>/bin/msb`
 - `<home>/lib/libkrunfw.so.5.6.1`
@@ -121,7 +123,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p appliance-runtime --test kvm_hardware -- --ignored
+cargo test -p appliance-runtime --test lifecycle_alpine -- --ignored --test-threads=1
 cargo run -p appliance-runtime --example alpine_uname
 ```
 
-The non-ignored tests cover endpoint/runtime path resolution, private directory enforcement, embedded runtime provisioning and verification, and existing KVM diagnostics. The ignored hardware test and the example require `/dev/kvm`; the example also requires OCI registry access on its first run.
+The non-ignored tests cover endpoint/runtime path resolution, private directory enforcement, embedded runtime provisioning and verification, runtime configuration validation, unique sandbox identifiers, and existing KVM diagnostics. The ignored hardware tests and the example require `/dev/kvm`; the Alpine lifecycle tests and the example also require OCI registry access on the first run.
