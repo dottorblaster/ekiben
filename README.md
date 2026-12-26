@@ -6,4 +6,122 @@
 
 Initial support targets Linux x86_64 with KVM. MicroVM lifecycle management is provided by the `appliance-runtime` library; the `appliance-cli` crate builds the `appliance` binary.
 
-Microsandbox integration has not been started. `appliance doctor` checks the host platform and verifies that `/dev/kvm` can be opened and used to create an empty VM.
+`appliance doctor` checks the host platform and verifies that `/dev/kvm` can be opened and used to create an empty VM.
+
+`appliance-runtime` is integrated with the Microsandbox Rust SDK for local execution. The SDK embeds the official `msb` executable and `libkrunfw` firmware archive at build time and provisions that pair into private per-user storage at runtime. The integration example is:
+
+```bash
+cargo run -p appliance-runtime --example alpine_uname
+```
+
+The example provisions the embedded runtime, creates a sandbox from `alpine:latest`, runs `/bin/uname -a` inside the guest, prints stdout, and destroys the sandbox.
+
+## Microsandbox integration
+
+### SDK version and Cargo features
+
+The latest stable published SDK is `microsandbox` `0.8.7` (`0.9.0-rc.2` is the newer prerelease). `appliance-runtime` depends on the exact stable version `=0.8.7` with default features disabled:
+
+```toml
+microsandbox = { version = "=0.8.7", default-features = false, features = ["local", "net", "embed-binaries"] }
+```
+
+The selected features are:
+
+- `local`: local runtime lifecycle, SQLite catalog, OCI image cache, volumes, snapshots, logs, and setup APIs.
+- `net`: network configuration surface used by the local SDK.
+- `embed-binaries`: embeds a compressed `msb` + `libkrunfw` runtime archive into the compiled library/binary. It implies `local`.
+
+The default features `cloud`, `keyring`, and `download-binaries` are disabled. Disabling `download-binaries` prevents the SDK build script from downloading a runtime during a Cargo build, and disabling `cloud` avoids unnecessary cloud/authentication dependencies. The secret store is explicitly set to the private file backend, and metrics sampling is disabled.
+
+Direct workspace dependency versions resolved in `Cargo.lock`:
+
+- `microsandbox` `0.8.7` (and all matching Microsandbox component crates `0.8.7`)
+- `microsandbox-runtime` `0.8.7`
+- `microsandbox-utils` `0.8.7`
+- `tokio` `1.55.0`
+- `anyhow` `1.0.105`
+- `kvm-ioctls` `0.25.1`
+- `clap` `4.6.10`
+- Embedded runtime pair: `msb` `0.8.7`, `libkrunfw` `5.6.1` (`libkrunfw.so.5.6.1`, ABI `5`)
+
+### `embed-binaries` and `MSB_EMBED_RUNTIME_BUNDLE_PATH`
+
+In Microsandbox `0.8.7`, `build.rs` handles `embed-binaries` as follows:
+
+1. If `MSB_EMBED_RUNTIME_BUNDLE_PATH` is set, the build script requires that path to be an existing file and copies it to `$OUT_DIR/runtime-bundle.tar.gz`.
+2. Otherwise it can build the archive from `MSB_EMBED_ARTIFACTS_DIR` containing `msb` and `libkrunfw.so.5.6.1`.
+3. Otherwise, only if `download-binaries` is also enabled, it downloads the official release archive. With this workspace's feature set, that fallback is not compiled, so a missing artifact is a hard build error.
+
+The resulting `$OUT_DIR/runtime-bundle.tar.gz` is compiled into the library with `include_bytes!`. `MSB_EMBED_RUNTIME_BUNDLE_PATH` is therefore a build-time input only; it is not read during execution.
+
+The official bundle for version `0.8.7` is stored at:
+
+```text
+vendor/runtime/microsandbox-linux-x86_64-v0.8.7.tar.gz
+```
+
+Source URL:
+
+```text
+https://github.com/superradcompany/microsandbox/releases/download/v0.8.7/microsandbox-linux-x86_64.tar.gz
+```
+
+SHA-256:
+
+```text
+7a7b6914f58bc0806585b128ce99b26088b2572a42be87531ef4424281b42572
+```
+
+The archive contains `msb` and `libkrunfw.so.5.6.1`. `.cargo/config.toml` sets `MSB_EMBED_RUNTIME_BUNDLE_PATH` to the archive path relative to the workspace root, so ordinary Cargo commands in this workspace use it automatically. If the file is absent, fetch it into that path and verify the SHA-256 before building.
+
+### Runtime provisioning and artifact locations
+
+At runtime, `appliance_runtime::provision_embedded(&home)` calls `microsandbox::setup::install_runtime` with `InstallSource::EmbeddedArchive` and verifies the archive SHA-256 before extraction. It never selects `InstallSource::ReleaseDownload`. The extracted files are published into the Microsandbox home layout:
+
+- `<home>/bin/msb`
+- `<home>/lib/libkrunfw.so.5.6.1`
+- `<home>/lib/libkrunfw.so.5` symlink to `libkrunfw.so.5.6.1`
+- `<home>/lib/libkrunfw.so` symlink to `libkrunfw.so.5`
+
+The default private home follows the XDG Base Directory specification:
+
+- `$XDG_DATA_HOME/appliance/microsandbox` when `XDG_DATA_HOME` is set; it must be absolute.
+- `$HOME/.local/share/appliance/microsandbox` otherwise; `HOME` must be absolute.
+
+The directory is created/validated as a real directory (symlinks and non-directories are rejected) with mode `0700`. All sandbox state stays under this private home, including:
+
+- `<home>/db/msb.db` and SQLite sidecar files
+- `<home>/cache/` for pulled OCI layers, manifests, and derived rootfs artifacts
+- `<home>/sandboxes/` for per-sandbox runtime state
+- `<home>/run/` for sockets and locks
+- `<home>/logs/`
+- `<home>/config.json` is the explicit config path used by the integration; it does not exist by default and system/user config profiles are not loaded.
+
+The SDK resolves `msb` and `libkrunfw` as a matched pair, spawns the resolved `msb` executable directly, and passes the matched firmware path with `--libkrunfw-path`. The integration verifies that runtime resolution still points at the provisioned pair and fails if `MSB_PATH` or `MSB_LIBKRUNFW_PATH` redirects execution to an external runtime or firmware. It does not use a preinstalled `msb` executable or a system-wide `libkrunfw` installation.
+
+### Build requirements
+
+- Linux x86_64 with Rust 2024 edition support; tested with `rustc 1.98.1` and `cargo 1.98.1`.
+- A native C toolchain (`cc`, `make`) for bundled native dependencies used by the SDK, and network access to crates.io if the Cargo cache is empty.
+- The runtime bundle at `vendor/runtime/microsandbox-linux-x86_64-v0.8.7.tar.gz` (or `MSB_EMBED_RUNTIME_BUNDLE_PATH` pointing to the matching verified bundle) before compiling.
+- No system `msb`, no system `libkrunfw`, no Docker or Podman daemon, and no root privileges are required.
+
+### Remaining external dependencies
+
+- Linux x86_64 with hardware virtualization and `/dev/kvm` accessible read-write by the invoking user.
+- Network access to the OCI registry for the first pull of `alpine:latest`. The pulled layers are cached under `<home>/cache` for later runs; this task does not implement offline image preloading.
+- Standard glibc/runtime libraries required by the dynamically linked `msb` artifact (`libc`, `libm`, `libdl`, `librt`, `libpthread`, `libgcc_s`) and `libkrunfw` (`libc`). No additional shared libraries such as a system `libkrunfw` are required.
+- An initial source download of the official Microsandbox `0.8.7` release bundle is needed if the vendor path is absent.
+
+### Tests
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test -p appliance-runtime --test kvm_hardware -- --ignored
+cargo run -p appliance-runtime --example alpine_uname
+```
+
+The non-ignored tests cover endpoint/runtime path resolution, private directory enforcement, embedded runtime provisioning and verification, and existing KVM diagnostics. The ignored hardware test and the example require `/dev/kvm`; the example also requires OCI registry access on its first run.

@@ -1,7 +1,12 @@
 mod doctor;
+mod sandbox;
 
 pub use doctor::{
     DEFAULT_KVM_PATH, DoctorError, DoctorReport, HostPlatform, KvmInfo, check_kvm, run_doctor,
+};
+pub use sandbox::{
+    EMBEDDED_RUNTIME_SHA256, EMBEDDED_RUNTIME_VERSION, ProvisionedRuntime, default_home,
+    provision_embedded,
 };
 
 #[derive(Debug, Default)]

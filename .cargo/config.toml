@@ -1,0 +1,2 @@
+[env]
+MSB_EMBED_RUNTIME_BUNDLE_PATH = { value = "vendor/runtime/microsandbox-linux-x86_64-v0.8.7.tar.gz", relative = true }
