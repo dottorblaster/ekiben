@@ -10,6 +10,8 @@ Initial support targets Linux x86_64 with KVM. MicroVM lifecycle management is p
 
 `appliance run IMAGE -- COMMAND ARG...` boots a MicroVM from the OCI image and executes the command inside the guest. `--cpus` defaults to `1` and `--memory` (in MiB) defaults to `512`. Arguments are forwarded without shell construction, guest stdout and stderr are written to the corresponding host streams, and the guest exit code is propagated.
 
+`-i/--interactive` forwards host stdin and streams guest output instead of buffering it. `-t/--tty` allocates a guest pseudo-terminal through the Microsandbox exec PTY facilities; on a host terminal this enables raw mode, terminal resize propagation, and guest-side Ctrl+C handling, and both interactive flags use a scope guard to restore the terminal on exit or error. Host termination signals clean up the sandbox before exiting. Without `-i` or `-t`, the buffered non-interactive execution path is unchanged. Use `-it` for a full interactive terminal session.
+
 `appliance-runtime` exposes a small lifecycle API for local microVM execution. `RuntimeConfig` specifies the OCI image reference, vCPU count, and memory size in MiB. `Runtime` provisions the embedded Microsandbox runtime and creates sandboxes with unique identifiers. `Sandbox` supports command execution, graceful shutdown, and destruction; dropped sandboxes clean up asynchronously.
 
 The lifecycle example is:
@@ -130,4 +132,19 @@ cargo test -p appliance-cli --test run -- --ignored --test-threads=1
 cargo run -p appliance-runtime --example alpine_uname
 ```
 
-The non-ignored tests cover endpoint/runtime path resolution, private directory enforcement, embedded runtime provisioning and verification, runtime configuration validation, unique sandbox identifiers, and existing KVM diagnostics. The ignored hardware tests and the example require `/dev/kvm`; the Alpine lifecycle tests and the example also require OCI registry access on the first run.
+The non-ignored tests cover endpoint/runtime path resolution, private directory enforcement, embedded runtime provisioning and verification, runtime configuration validation, unique sandbox identifiers, interactive flag parsing, guest and signal exit-code mapping, stdin reader behavior, and existing KVM diagnostics. The ignored hardware tests and the example require `/dev/kvm`; the Alpine lifecycle tests, interactive run tests, and the example also require OCI registry access on the first run.
+
+### Manual interactive terminal check
+
+Run an interactive Alpine shell from a real terminal:
+
+```bash
+cargo run -p appliance-cli -- run -it alpine:latest -- /bin/sh
+```
+
+1. Confirm the shell prompt renders and type `echo hello`; verify local echo and command output work.
+2. Run `stty size`, resize the host terminal, run `stty size` again, and verify the reported rows and columns track the resize.
+3. Run `sleep 600`, press Ctrl+C, and verify the guest shell returns to a prompt without the host terminal or appliance exiting. Then run `exit 42` and verify the host command exits with status `42` and normal terminal echo/cursor behavior is restored.
+4. Start a full-screen TUI with `top` (BusyBox `top` is included in Alpine) or `vi /tmp/test`, exercise arrow keys and screen redraws while resizing the terminal, and quit back to the shell.
+5. Start the shell again, then from another terminal send `SIGTERM` to the `appliance` process. Verify the command exits with status `143`, the host terminal is restored, and no sandbox process remains running.
+6. Trigger an error path with an invalid guest command under `-it`, then verify the host terminal is still restored to normal echo and line discipline.

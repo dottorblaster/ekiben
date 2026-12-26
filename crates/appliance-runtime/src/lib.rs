@@ -1,4 +1,5 @@
 mod doctor;
+mod interactive;
 mod provisioning;
 mod runtime;
 

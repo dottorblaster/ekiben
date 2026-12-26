@@ -124,6 +124,21 @@ impl Sandbox {
         })
     }
 
+    pub async fn exec_interactive(
+        &self,
+        command: impl Into<String>,
+        args: impl IntoIterator<Item = impl Into<String>>,
+        tty: bool,
+    ) -> Result<i32> {
+        let inner = self
+            .inner
+            .as_ref()
+            .context("sandbox has already been destroyed")?;
+        let program = command.into();
+        let args = args.into_iter().map(Into::into).collect();
+        crate::interactive::exec(inner, &self.id, program, args, tty).await
+    }
+
     pub async fn shutdown(&self) -> Result<()> {
         let inner = self
             .inner

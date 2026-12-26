@@ -1,7 +1,9 @@
+#![recursion_limit = "256"]
+
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use appliance_runtime::{CommandOutput, DoctorReport, Runtime, RuntimeConfig, run_doctor};
+use appliance_runtime::{CommandOutput, DoctorReport, Runtime, RuntimeConfig, Sandbox, run_doctor};
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Debug, Parser)]
@@ -20,6 +22,10 @@ enum Command {
 #[derive(Debug, Args)]
 struct RunArgs {
     image: String,
+    #[arg(short, long)]
+    interactive: bool,
+    #[arg(short, long)]
+    tty: bool,
     #[arg(long, default_value_t = 1)]
     cpus: u8,
     #[arg(long, default_value_t = 512, value_name = "MIB")]
@@ -51,6 +57,8 @@ fn doctor_command() -> ExitCode {
 }
 
 async fn run_command(args: RunArgs) -> ExitCode {
+    let interactive = args.interactive || args.tty;
+    let tty = args.tty;
     let config = RuntimeConfig::new(args.image, args.cpus, args.memory);
     let runtime = match Runtime::new(config).await {
         Ok(runtime) => runtime,
@@ -73,6 +81,10 @@ async fn run_command(args: RunArgs) -> ExitCode {
         .next()
         .expect("clap requires at least one command argument");
     let command_args: Vec<String> = command.collect();
+
+    if interactive {
+        return run_interactive(sandbox, program, command_args, tty).await;
+    }
 
     let execution = sandbox.exec(program, command_args).await;
     let destroyed = sandbox.destroy().await;
@@ -101,6 +113,96 @@ async fn run_command(args: RunArgs) -> ExitCode {
     }
 
     exit_code
+}
+
+async fn run_interactive(
+    sandbox: Sandbox,
+    program: String,
+    command_args: Vec<String>,
+    tty: bool,
+) -> ExitCode {
+    let mut signals = match TerminationSignals::new() {
+        Ok(signals) => signals,
+        Err(error) => {
+            eprintln!("error: failed to install termination signal handlers: {error}");
+            if let Err(destroy_error) = sandbox.destroy().await {
+                eprintln!("error: {destroy_error:#}");
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+
+    enum Outcome {
+        Finished(anyhow::Result<i32>),
+        Signal(i32),
+    }
+
+    let outcome = tokio::select! {
+        result = sandbox.exec_interactive(program, command_args, tty) => Outcome::Finished(result),
+        signal = signals.recv() => Outcome::Signal(signal),
+    };
+
+    match outcome {
+        Outcome::Finished(execution) => {
+            let destroyed = sandbox.destroy().await;
+            let mut exit_code = match execution {
+                Ok(code) => guest_exit_code(code),
+                Err(error) => {
+                    eprintln!("error: {error:#}");
+                    ExitCode::FAILURE
+                }
+            };
+            if let Err(error) = destroyed {
+                eprintln!("error: {error:#}");
+                if exit_code == ExitCode::SUCCESS {
+                    exit_code = ExitCode::FAILURE;
+                }
+            }
+            exit_code
+        }
+        Outcome::Signal(signal) => {
+            let destroyed = sandbox.destroy().await;
+            if let Err(error) = destroyed {
+                eprintln!("error: {error:#}");
+                return ExitCode::FAILURE;
+            }
+            termination_exit_code(signal)
+        }
+    }
+}
+
+struct TerminationSignals {
+    interrupt: tokio::signal::unix::Signal,
+    terminate: tokio::signal::unix::Signal,
+    hangup: tokio::signal::unix::Signal,
+}
+
+impl TerminationSignals {
+    fn new() -> io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+            hangup: signal(SignalKind::hangup())?,
+        })
+    }
+
+    async fn recv(&mut self) -> i32 {
+        const SIGHUP: i32 = 1;
+        const SIGINT: i32 = 2;
+        const SIGTERM: i32 = 15;
+
+        tokio::select! {
+            _ = self.hangup.recv() => SIGHUP,
+            _ = self.interrupt.recv() => SIGINT,
+            _ = self.terminate.recv() => SIGTERM,
+        }
+    }
+}
+
+fn termination_exit_code(signal: i32) -> ExitCode {
+    guest_exit_code(128 + signal)
 }
 
 fn forward_output(output: &CommandOutput) -> io::Result<()> {
@@ -210,6 +312,76 @@ mod tests {
             error.kind(),
             clap::error::ErrorKind::MissingRequiredArgument
         );
+    }
+
+    #[test]
+    fn parses_interactive_and_tty_flags() {
+        for (args, interactive, tty) in [
+            (
+                &["appliance", "run", "-i", "alpine:latest", "--", "/bin/sh"][..],
+                true,
+                false,
+            ),
+            (
+                &[
+                    "appliance",
+                    "run",
+                    "--interactive",
+                    "alpine:latest",
+                    "--",
+                    "/bin/sh",
+                ][..],
+                true,
+                false,
+            ),
+            (
+                &["appliance", "run", "-t", "alpine:latest", "--", "/bin/sh"][..],
+                false,
+                true,
+            ),
+            (
+                &[
+                    "appliance",
+                    "run",
+                    "--tty",
+                    "alpine:latest",
+                    "--",
+                    "/bin/sh",
+                ][..],
+                false,
+                true,
+            ),
+            (
+                &["appliance", "run", "-it", "alpine:latest", "--", "/bin/sh"][..],
+                true,
+                true,
+            ),
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            let Some(Command::Run(parsed)) = cli.command else {
+                panic!("expected run command");
+            };
+            assert_eq!(parsed.interactive, interactive, "args: {args:?}");
+            assert_eq!(parsed.tty, tty, "args: {args:?}");
+        }
+    }
+
+    #[test]
+    fn interactive_flags_default_to_false() {
+        let cli =
+            Cli::try_parse_from(["appliance", "run", "alpine:latest", "--", "/bin/sh"]).unwrap();
+        let Some(Command::Run(parsed)) = cli.command else {
+            panic!("expected run command");
+        };
+        assert!(!parsed.interactive);
+        assert!(!parsed.tty);
+    }
+
+    #[test]
+    fn maps_termination_signals_to_exit_codes() {
+        assert_eq!(termination_exit_code(1), ExitCode::from(129));
+        assert_eq!(termination_exit_code(2), ExitCode::from(130));
+        assert_eq!(termination_exit_code(15), ExitCode::from(143));
     }
 
     #[test]

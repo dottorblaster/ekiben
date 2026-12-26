@@ -10,6 +10,7 @@ name = "appliance"
 path = "src/main.rs"
 
 [dependencies]
+anyhow.workspace = true
 clap.workspace = true
 appliance-runtime.workspace = true
 tokio.workspace = true
