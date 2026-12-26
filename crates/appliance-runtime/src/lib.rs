@@ -1,3 +1,9 @@
+mod doctor;
+
+pub use doctor::{
+    DEFAULT_KVM_PATH, DoctorError, DoctorReport, HostPlatform, KvmInfo, check_kvm, run_doctor,
+};
+
 #[derive(Debug, Default)]
 pub struct Runtime;
 

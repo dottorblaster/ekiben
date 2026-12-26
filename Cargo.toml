@@ -9,4 +9,5 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 clap = { version = "4.5", features = ["derive"] }
+kvm-ioctls = "0.25.1"
 appliance-runtime = { path = "crates/appliance-runtime" }
