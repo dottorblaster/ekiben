@@ -8,6 +8,8 @@ Initial support targets Linux x86_64 with KVM. MicroVM lifecycle management is p
 
 `appliance doctor` checks the host platform and verifies that `/dev/kvm` can be opened and used to create an empty VM.
 
+`appliance run IMAGE -- COMMAND ARG...` boots a MicroVM from the OCI image and executes the command inside the guest. `--cpus` defaults to `1` and `--memory` (in MiB) defaults to `512`. Arguments are forwarded without shell construction, guest stdout and stderr are written to the corresponding host streams, and the guest exit code is propagated.
+
 `appliance-runtime` exposes a small lifecycle API for local microVM execution. `RuntimeConfig` specifies the OCI image reference, vCPU count, and memory size in MiB. `Runtime` provisions the embedded Microsandbox runtime and creates sandboxes with unique identifiers. `Sandbox` supports command execution, graceful shutdown, and destruction; dropped sandboxes clean up asynchronously.
 
 The lifecycle example is:
@@ -124,6 +126,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p appliance-runtime --test kvm_hardware -- --ignored
 cargo test -p appliance-runtime --test lifecycle_alpine -- --ignored --test-threads=1
+cargo test -p appliance-cli --test run -- --ignored --test-threads=1
 cargo run -p appliance-runtime --example alpine_uname
 ```
 
