@@ -1,9 +1,12 @@
 #![recursion_limit = "256"]
 
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use appliance_runtime::{CommandOutput, DoctorReport, Runtime, RuntimeConfig, Sandbox, run_doctor};
+use appliance_runtime::{
+    CommandOutput, DoctorReport, Runtime, RuntimeConfig, Sandbox, export_image, run_doctor,
+};
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Debug, Parser)]
@@ -16,7 +19,14 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     Doctor,
+    Export(ExportArgs),
     Run(RunArgs),
+}
+
+#[derive(Debug, Args)]
+struct ExportArgs {
+    image: String,
+    output: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -40,6 +50,7 @@ async fn main() -> ExitCode {
 
     match cli.command {
         Some(Command::Doctor) => doctor_command(),
+        Some(Command::Export(args)) => export_command(args).await,
         Some(Command::Run(args)) => run_command(args).await,
         None => ExitCode::SUCCESS,
     }
@@ -53,6 +64,16 @@ fn doctor_command() -> ExitCode {
     } else {
         eprint!("{}", format_report(&report));
         ExitCode::FAILURE
+    }
+}
+
+async fn export_command(args: ExportArgs) -> ExitCode {
+    match export_image(&args.image, &args.output).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -254,6 +275,32 @@ mod tests {
     fn parses_doctor() {
         let cli = Cli::try_parse_from(["appliance", "doctor"]).unwrap();
         assert!(matches!(cli.command, Some(Command::Doctor)));
+    }
+
+    #[test]
+    fn parses_export() {
+        let cli =
+            Cli::try_parse_from(["appliance", "export", "alpine:latest", "alpine.msb"]).unwrap();
+        let Some(Command::Export(args)) = cli.command else {
+            panic!("expected export command");
+        };
+        assert_eq!(args.image, "alpine:latest");
+        assert_eq!(args.output, PathBuf::from("alpine.msb"));
+    }
+
+    #[test]
+    fn requires_export_image_and_output() {
+        let missing_output =
+            Cli::try_parse_from(["appliance", "export", "alpine:latest"]).unwrap_err();
+        assert_eq!(
+            missing_output.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+        let missing_image = Cli::try_parse_from(["appliance", "export"]).unwrap_err();
+        assert_eq!(
+            missing_image.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
     }
 
     #[test]

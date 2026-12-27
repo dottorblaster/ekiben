@@ -179,7 +179,7 @@ impl Drop for Sandbox {
     }
 }
 
-fn unique_sandbox_id() -> String {
+pub(crate) fn unique_sandbox_id() -> String {
     let sequence = NEXT_SANDBOX_ID.fetch_add(1, Ordering::Relaxed);
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)

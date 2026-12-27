@@ -12,6 +12,8 @@ Initial support targets Linux x86_64 with KVM. MicroVM lifecycle management is p
 
 `-i/--interactive` forwards host stdin and streams guest output instead of buffering it. `-t/--tty` allocates a guest pseudo-terminal through the Microsandbox exec PTY facilities; on a host terminal this enables raw mode, terminal resize propagation, and guest-side Ctrl+C handling, and both interactive flags use a scope guard to restore the terminal on exit or error. Host termination signals clean up the sandbox before exiting. Without `-i` or `-t`, the buffered non-interactive execution path is unchanged. Use `-it` for a full interactive terminal session.
 
+`appliance export IMAGE OUTPUT` writes a self-contained Microsandbox `.msb` snapshot archive for the image to `OUTPUT`. The export creates a fresh temporary sandbox from the image alone, stops it, captures a disk-only file snapshot, and saves it with `SaveOpts::with_image()`, the SDK equivalent of `msb snapshot export --with-image`. No guest RAM, host credentials, host mounts, secrets, environment overrides, or existing sandbox state are captured. The temporary sandbox and snapshot group are removed after export, and the resulting archive restores without contacting an OCI registry.
+
 `appliance-runtime` exposes a small lifecycle API for local microVM execution. `RuntimeConfig` specifies the OCI image reference, vCPU count, and memory size in MiB. `Runtime` provisions the embedded Microsandbox runtime and creates sandboxes with unique identifiers. `Sandbox` supports command execution, graceful shutdown, and destruction; dropped sandboxes clean up asynchronously.
 
 The lifecycle example is:
@@ -106,6 +108,36 @@ The directory is created/validated as a real directory (symlinks and non-directo
 
 The SDK resolves `msb` and `libkrunfw` as a matched pair, spawns the resolved `msb` executable directly, and passes the matched firmware path with `--libkrunfw-path`. The integration verifies that runtime resolution still points at the provisioned pair and fails if `MSB_PATH` or `MSB_LIBKRUNFW_PATH` redirects execution to an external runtime or firmware. It does not use a preinstalled `msb` executable or a system-wide `libkrunfw` installation.
 
+### Offline image export
+
+`export_image` in `appliance-runtime` uses the pinned SDK to create a temporary sandbox with a unique name, `cpus=1`, `memory=512` MiB, `PullPolicy::IfMissing`, explicit `RegistryAuth::Anonymous` so host registry credentials are not loaded, networking disabled inside the guest, and no volume mounts, environment overrides, scripts, patches, or secrets. The temporary sandbox uses the default managed ext4 root disk. After the sandbox boots and becomes ready, it is stopped and captured with `Sandbox::snapshot_with` using the default disk-only (file) scope. The captured checkpoint is exported with `Checkpoint::save_with` and `SaveOpts::with_image()`. The temporary snapshot group and sandbox are removed whether export succeeds or fails.
+
+The archive contains no guest memory, process state, device checkpoint, host bind mounts, named/owned volumes, or saved sandbox configuration. Its `images/manifests/*.json` entry is generated from `CachedImageMetadata` without registry authentication provenance. The source lineage recorded in the snapshot descriptor is only the generated temporary sandbox name.
+
+#### Archive format
+
+The output is a zstd-compressed tar archive (`.msb`, beginning with the zstd frame magic `28 b5 2f fd`) using the Microsandbox current archive dialect:
+
+- `archive.json`: inventory with schema `microsandbox.snapshot-archive/1`, completeness `boot-complete`, the head snapshot ID, member/descriptor digests, per-entry sizes and sparse ranges, SHA-256 content digests, and `msb-archive-member-blake3-v1` transport integrity digests. It requires the `microsandbox.member-names` extension and `msb-archive-member-blake3-v1`.
+- `snapshots/<snapshot_id>/snapshot.json`: canonical `microsandbox.snapshot/1` descriptor with `scope`/`kind` `file`, `root_disk.layout` `managed`, filesystem `ext4`, and the pinned OCI image reference and manifest digest.
+- `layers/<layer_id>.raw`: old-GNU sparse tar entry for the writable ext4 upper layer (4 GiB logical size, only allocated extents stored).
+- `images/manifests/<hash>.json`: cached OCI image metadata without `pull_auth`.
+- `images/fsmeta/<image_digest>.erofs`: layered rootfs metadata.
+- `images/vmdk/<image_digest>.vmdk`: stitched layered-root VMDK descriptor.
+- `images/layers/<diff_id>.erofs`: materialized OCI layer images.
+
+Together these entries are sufficient to import the archive and cold-boot the guest filesystem offline. For example, using the provisioned `msb` 0.8.7 runtime with a fresh home:
+
+```bash
+msb restore --name restored ./image.msb
+```
+
+The archive is compatible with the pinned Microsandbox `0.8.7` runtime and archive schema `microsandbox.snapshot-archive/1` (current dialect; the legacy `0.7.8` compatibility target is not used). Restore requires a compatible Microsandbox runtime that understands the required archive extensions, a Linux x86_64 host with `/dev/kvm`, and an image whose OCI platform is `linux/amd64`. It restores the captured disk as a cold boot; there is no RAM or live-process continuation. Export only needs registry access when the image is not already present in the local cache.
+
+#### VM boot during export
+
+With the pinned Microsandbox `0.8.7` SDK and runtime, VM boot is required during export. Disk snapshot capture is only supported from an existing sandbox, and local sandbox creation always boots the VM to materialize the rootfs and start the guest agent. The export does not capture that VM's RAM: it stops the temporary sandbox first and captures a disk-only file snapshot. The archive itself also boots a VM when restored.
+
 ### Build requirements
 
 - Linux x86_64 with Rust 2024 edition support; tested with `rustc 1.98.1` and `cargo 1.98.1`.
@@ -129,10 +161,11 @@ cargo test --workspace
 cargo test -p appliance-runtime --test kvm_hardware -- --ignored
 cargo test -p appliance-runtime --test lifecycle_alpine -- --ignored --test-threads=1
 cargo test -p appliance-cli --test run -- --ignored --test-threads=1
+cargo test -p appliance-cli --test export -- --ignored --test-threads=1
 cargo run -p appliance-runtime --example alpine_uname
 ```
 
-The non-ignored tests cover endpoint/runtime path resolution, private directory enforcement, embedded runtime provisioning and verification, runtime configuration validation, unique sandbox identifiers, interactive flag parsing, guest and signal exit-code mapping, stdin reader behavior, and existing KVM diagnostics. The ignored hardware tests and the example require `/dev/kvm`; the Alpine lifecycle tests, interactive run tests, and the example also require OCI registry access on the first run.
+The non-ignored tests cover endpoint/runtime path resolution, private directory enforcement, embedded runtime provisioning and verification, runtime configuration validation, unique sandbox identifiers, export input validation and cleanup error combination, export CLI parsing, interactive flag parsing, guest and signal exit-code mapping, stdin reader behavior, and existing KVM diagnostics. The ignored hardware tests and the example require `/dev/kvm`; the Alpine lifecycle tests, interactive run tests, export test, and the example also require OCI registry access on the first run of an uncached image. The export integration test was exercised on this host with `/dev/kvm`; an exported Alpine archive was also restored in a fresh Microsandbox home with an invalid proxy to verify offline restore.
 
 ### Manual interactive terminal check
 

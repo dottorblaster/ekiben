@@ -1,4 +1,5 @@
 mod doctor;
+mod export;
 mod interactive;
 mod provisioning;
 mod runtime;
@@ -6,4 +7,5 @@ mod runtime;
 pub use doctor::{
     DEFAULT_KVM_PATH, DoctorError, DoctorReport, HostPlatform, KvmInfo, check_kvm, run_doctor,
 };
+pub use export::export_image;
 pub use runtime::{CommandOutput, Runtime, RuntimeConfig, Sandbox};
