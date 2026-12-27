@@ -1,0 +1,13 @@
+[ekiben]
+name = "opensuse-dev"
+version = "0.1.0"
+
+[system]
+image = "localhost:5000/ekiben/opensuse-dev:latest"
+
+[workload]
+entrypoint = "/bin/bash"
+
+[resources]
+cpus = 2
+memory_mib = 2048

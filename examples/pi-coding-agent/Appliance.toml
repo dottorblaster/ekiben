@@ -1,0 +1,22 @@
+[ekiben]
+name = "pi-coding-agent"
+version = "0.1.0"
+
+[system]
+image = "localhost:5000/ekiben/pi-coding-agent:latest"
+
+[workload]
+entrypoint = "/usr/local/bin/pi"
+
+[resources]
+cpus = 2
+memory_mib = 2048
+
+[workspace]
+source = "cwd"
+target = "/workspace"
+mode = "rw"
+
+[[volumes]]
+name = "sessions"
+target = "/root/.pi/agent"

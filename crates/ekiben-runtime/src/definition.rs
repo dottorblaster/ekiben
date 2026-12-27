@@ -159,6 +159,11 @@ mod tests {
 
     const EXAMPLE: &str = include_str!("../../../examples/Ekiben.toml");
     const SECOND_EXAMPLE: &str = include_str!("../../../examples/alpine-uname/Ekiben.toml");
+    const ALPINE_APPLIANCE: &str = include_str!("../../../examples/alpine-shell/Appliance.toml");
+    const PYTHON_APPLIANCE: &str = include_str!("../../../examples/python-slim/Appliance.toml");
+    const OPENSUSE_APPLIANCE: &str =
+        include_str!("../../../examples/opensuse-tumbleweed-dev/Appliance.toml");
+    const PI_APPLIANCE: &str = include_str!("../../../examples/pi-coding-agent/Appliance.toml");
 
     fn valid_definition() -> &'static str {
         r#"
@@ -193,6 +198,35 @@ memory_mib = 1024
         assert_eq!(second.workload.entrypoint, "/bin/uname");
         assert_eq!(second.resources.cpus, 2);
         assert_eq!(second.resources.memory_mib, 256);
+    }
+
+    #[test]
+    fn parses_reference_appliance_examples() {
+        let alpine = EkibenDefinition::parse(ALPINE_APPLIANCE).unwrap();
+        assert_eq!(alpine.ekiben.name, "alpine-shell");
+        assert_eq!(alpine.workload.entrypoint, "/bin/sh");
+        assert!(alpine.workspace.is_none());
+        assert!(alpine.volumes.is_empty());
+
+        let python = EkibenDefinition::parse(PYTHON_APPLIANCE).unwrap();
+        assert_eq!(python.ekiben.name, "python-slim");
+        assert_eq!(python.system.image, "python:3.13-slim");
+        assert_eq!(python.workload.entrypoint, "/usr/local/bin/python3");
+
+        let opensuse = EkibenDefinition::parse(OPENSUSE_APPLIANCE).unwrap();
+        assert_eq!(opensuse.ekiben.name, "opensuse-dev");
+        assert_eq!(opensuse.workload.entrypoint, "/bin/bash");
+
+        let pi = EkibenDefinition::parse(PI_APPLIANCE).unwrap();
+        assert_eq!(pi.ekiben.name, "pi-coding-agent");
+        assert_eq!(pi.workload.entrypoint, "/usr/local/bin/pi");
+        let workspace = pi.workspace.unwrap();
+        assert_eq!(workspace.source, "cwd");
+        assert_eq!(workspace.target, "/workspace");
+        assert_eq!(workspace.mode, crate::WorkspaceMode::ReadWrite);
+        assert_eq!(pi.volumes.len(), 1);
+        assert_eq!(pi.volumes[0].name, "sessions");
+        assert_eq!(pi.volumes[0].target, "/root/.pi/agent");
     }
 
     #[test]

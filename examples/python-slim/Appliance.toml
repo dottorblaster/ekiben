@@ -1,0 +1,13 @@
+[ekiben]
+name = "python-slim"
+version = "0.1.0"
+
+[system]
+image = "python:3.13-slim"
+
+[workload]
+entrypoint = "/usr/local/bin/python3"
+
+[resources]
+cpus = 1
+memory_mib = 512
