@@ -10,7 +10,7 @@ Initial support targets Linux x86_64 with KVM. MicroVM lifecycle management is p
 
 `appliance run IMAGE -- COMMAND ARG...` boots a MicroVM from the OCI image and executes the command inside the guest. `--cpus` defaults to `1` and `--memory` (in MiB) defaults to `512`. Arguments are forwarded without shell construction, guest stdout and stderr are written to the corresponding host streams, and the guest exit code is propagated.
 
-`appliance run --archive ARCHIVE -- COMMAND ARG...` is mutually exclusive with `IMAGE`. It imports the self-contained `.msb` archive into the private runtime store, creates a fresh disposable sandbox by restoring the captured filesystem disk, and executes the command inside it. Restoration pins `PullPolicy::Never`, so the archive's bundled OCI image cache is used and a missing image fails explicitly instead of being pulled from a registry. This path provisions the embedded Microsandbox runtime, works from a fresh runtime store with no existing OCI cache, and runs without host network access.
+`appliance run --archive ARCHIVE -- COMMAND ARG...` is mutually exclusive with `IMAGE`. It imports the self-contained `.msb` archive into the private runtime store, creates a fresh disposable sandbox by restoring the captured filesystem disk, and executes the command inside it. Restoration pins `PullPolicy::Never`, so the archive's bundled OCI image cache is used and a missing image fails explicitly instead of being pulled from a registry. This path provisions the embedded Microsandbox runtime, works from a fresh runtime store with no existing OCI cache, and runs without host network access. Imported offline images and provisioning metadata are cached by SHA-256 digest, so repeated launches reuse the previously imported immutable snapshot while each execution still receives independent writable guest state.
 
 `-i/--interactive` forwards host stdin and streams guest output instead of buffering it. `-t/--tty` allocates a guest pseudo-terminal through the Microsandbox exec PTY facilities; on a host terminal this enables raw mode, terminal resize propagation, and guest-side Ctrl+C handling, and both interactive flags use a scope guard to restore the terminal on exit or error. Host termination signals clean up the sandbox before exiting. Without `-i` or `-t`, the buffered non-interactive execution path is unchanged. Use `-it` for a full interactive terminal session.
 
@@ -108,7 +108,25 @@ The directory is created/validated as a real directory (symlinks and non-directo
 - `<home>/logs/`
 - `<home>/config.json` is the explicit config path used by the integration; it does not exist by default and system/user config profiles are not loaded.
 
-The SDK resolves `msb` and `libkrunfw` as a matched pair, spawns the resolved `msb` executable directly, and passes the matched firmware path with `--libkrunfw-path`. The integration verifies that runtime resolution still points at the provisioned pair and fails if `MSB_PATH` or `MSB_LIBKRUNFW_PATH` redirects execution to an external runtime or firmware. It does not use a preinstalled `msb` executable or a system-wide `libkrunfw` installation.
+The SDK resolves `msb` and `libkrunfw` as a matched pair, spawns the resolved `msb` executable directly, and passes the matched firmware path with `--libkrunfw-path`. The integration verifies that runtime resolution still points at the provisioned pair and fails if `MSB_PATH` or `MSB_LIBKRUNFW_PATH` redirects execution to an external runtime or firmware. It does not use a preinstalled `msb` executable or a system-wide `libkrunfw` installation. The provisioned `msb` version is also checked against the embedded runtime version `0.8.7`, and a mismatch fails explicitly instead of using an incompatible runtime.
+
+### Content-addressed offline cache
+
+Offline guest images and provisioning metadata are cached under the XDG cache directory:
+
+- `$XDG_CACHE_HOME/appliance/microsandbox` when `XDG_CACHE_HOME` is set; it must be absolute.
+- `$HOME/.cache/appliance/microsandbox` otherwise; `HOME` must be absolute.
+
+Cache directories are created and enforced as real directories with mode `0700`, and cache files use mode `0600`. The layout is content-addressed by lowercase SHA-256 digests:
+
+- `offline-images/sha256/<archive_sha256>/archive.msb`: immutable copy of the exported archive bytes, published via a private temporary file, `fsync`, and atomic rename after the digest is verified.
+- `offline-images/sha256/<archive_sha256>/metadata.json`: completed-import record containing the archive digest, runtime archive SHA-256 and version, and the imported Microsandbox snapshot ID, descriptor digest, and artifact path. It is written atomically only after Microsandbox snapshot import succeeds.
+- `provisioning/sha256/<runtime_archive_sha256>/metadata.json`: provisioning metadata binding the embedded runtime archive SHA-256 to the active runtime version.
+- `locks/`: per-digest lock files used to serialize concurrent initialization across processes and threads.
+
+Cache hits require matching archive and runtime metadata, a snapshot artifact inside the current runtime store's snapshots directory, and a matching immutable snapshot descriptor digest. A cache entry with a missing snapshot in a fresh runtime store is treated as an incomplete hit and re-imported from the cached archive blob. Incomplete imports never publish `metadata.json`, stale temporary files are not treated as complete, and a changed archive at the same path hashes to a new digest and imports under a separate cache entry. Runtime version mismatches in cache metadata return an explicit error instead of silently reusing an incompatible image.
+
+Imports and restores still use Microsandbox's own snapshot descriptors and bundled OCI image/layer cache. The cache avoids repeating successful imports, while Microsandbox performs the immutable snapshot storage, image deduplication, and per-sandbox copy-on-write root-disk materialization that gives every execution independent writable guest state.
 
 ### Offline image export
 
@@ -136,7 +154,7 @@ msb restore --name restored ./image.msb
 
 The archive is compatible with the pinned Microsandbox `0.8.7` runtime and archive schema `microsandbox.snapshot-archive/1` (current dialect; the legacy `0.7.8` compatibility target is not used). Restore requires a compatible Microsandbox runtime that understands the required archive extensions, a Linux x86_64 host with `/dev/kvm`, and an image whose OCI platform is `linux/amd64`. It restores the captured disk as a cold boot; there is no RAM or live-process continuation. Export only needs registry access when the image is not already present in the local cache.
 
-`appliance run --archive ARCHIVE -- COMMAND ARG...` performs the offline restore path using the bundled image cache in the archive:
+`appliance run --archive ARCHIVE -- COMMAND ARG...` performs the offline restore path using the bundled image cache in the archive and the content-addressed cache:
 
 ```bash
 appliance run --archive ./image.msb -- /bin/echo offline-ok
@@ -174,7 +192,7 @@ cargo test -p appliance-cli --test archive -- --ignored --test-threads=1
 cargo run -p appliance-runtime --example alpine_uname
 ```
 
-The non-ignored tests cover endpoint/runtime path resolution, private directory enforcement, embedded runtime provisioning and verification, runtime configuration validation, unique sandbox identifiers, export input validation and cleanup error combination, export CLI parsing, archive CLI parsing and input exclusivity, interactive flag parsing, guest and signal exit-code mapping, stdin reader behavior, and existing KVM diagnostics. The ignored hardware tests and the example require `/dev/kvm`; the Alpine lifecycle tests, interactive run tests, export test, archive test, and the example also require OCI registry access on the first run of an uncached image. The archive integration test exports `alpine:latest`, switches to a completely fresh `XDG_DATA_HOME` runtime store, imports the archive, provisions the embedded Microsandbox runtime, and executes a guest command with invalid proxy settings. The export integration test was exercised on this host with `/dev/kvm`; an exported Alpine archive was also restored in a fresh Microsandbox home with an invalid proxy to verify offline restore.
+The non-ignored tests cover endpoint/runtime path resolution, private directory enforcement, embedded runtime provisioning and verification, incompatible runtime version rejection, runtime configuration validation, unique sandbox identifiers, export input validation and cleanup error combination, export CLI parsing, archive CLI parsing and input exclusivity, interactive flag parsing, guest and signal exit-code mapping, stdin reader behavior, existing KVM diagnostics, and the content-addressed offline cache. Cache tests cover XDG path resolution, cache hits, concurrent initialization importing once, interrupted imports never publishing complete metadata, changed archive contents using a new digest, missing snapshot artifacts triggering re-import, incompatible cached runtime versions failing explicitly, provisioning metadata versioning, and private directory/file permissions. The ignored hardware tests and the example require `/dev/kvm`; the Alpine lifecycle tests, interactive run tests, export test, archive test, and the example also require OCI registry access on the first run of an uncached image. The archive integration test exports `alpine:latest`, switches to completely fresh `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `HOME` locations, imports the archive, provisions the embedded Microsandbox runtime, executes a guest command with invalid proxy settings, then runs a second sandbox from the same archive to verify cache reuse and independent writable guest state. The export integration test was exercised on this host with `/dev/kvm`; an exported Alpine archive was also restored in a fresh Microsandbox home with an invalid proxy to verify offline restore.
 
 ### Validating the archive test with networking disabled
 
@@ -184,7 +202,7 @@ The export phase needs the `alpine:latest` image cache on its first run. Warm th
 cargo test -p appliance-cli --test archive -- --ignored --test-threads=1
 ```
 
-Then disable host networking for the test process and run the same test again. The export uses the warmed cache, while the import phase always points `XDG_DATA_HOME` at a new temporary store with no existing OCI cache or sandbox state. For example, using a network namespace with no interfaces while preserving the invoking user and its `HOME`:
+Then disable host networking for the test process and run the same test again. The export uses the warmed cache, while the import phase always points `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `HOME` at new temporary locations with no existing OCI cache, offline-image cache, or sandbox state. For example, using a network namespace with no interfaces while preserving the invoking user and its `HOME`:
 
 ```bash
 sudo unshare -n -- runuser -u "$USER" -- env HOME="$HOME" \

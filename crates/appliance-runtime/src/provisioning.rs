@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use microsandbox::config::GlobalConfig;
-use microsandbox::setup::{self, InstallOptions, InstallSource};
+use microsandbox::setup::{self, InstallOptions, InstallSource, Version};
 use microsandbox::{LocalContext, SecretStoreMode};
 
 const EMBEDDED_RUNTIME_SHA256: &str =
     "7a7b6914f58bc0806585b128ce99b26088b2572a42be87531ef4424281b42572";
+const EMBEDDED_RUNTIME_VERSION: &str = "0.8.7";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProvisionedRuntime {
@@ -17,6 +18,7 @@ pub(crate) struct ProvisionedRuntime {
     config_path: PathBuf,
     msb_path: PathBuf,
     libkrunfw_path: PathBuf,
+    runtime_version: String,
 }
 
 impl ProvisionedRuntime {
@@ -42,6 +44,14 @@ impl ProvisionedRuntime {
         }
 
         Ok(context)
+    }
+
+    pub(crate) fn runtime_version(&self) -> &str {
+        &self.runtime_version
+    }
+
+    pub(crate) fn archive_sha256(&self) -> &str {
+        EMBEDDED_RUNTIME_SHA256
     }
 }
 
@@ -79,12 +89,42 @@ pub(crate) async fn provision_embedded(home: &Path) -> Result<ProvisionedRuntime
     .await
     .context("failed to provision embedded microsandbox runtime")?;
 
+    let version = setup::resolve_runtime_version(&resolved.msb_path)
+        .with_context(|| {
+            format!(
+                "failed to read provisioned microsandbox runtime version from {}",
+                resolved.msb_path.display()
+            )
+        })?
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "provisioned microsandbox runtime {} does not report a version",
+                resolved.msb_path.display()
+            )
+        })?;
+    validate_runtime_version(&version, EMBEDDED_RUNTIME_VERSION, &resolved.msb_path)?;
+
     Ok(ProvisionedRuntime {
         home,
         config_path,
         msb_path: resolved.msb_path,
         libkrunfw_path: resolved.libkrunfw_path,
+        runtime_version: version.to_string(),
     })
+}
+
+fn validate_runtime_version(version: &Version, expected: &str, path: &Path) -> Result<()> {
+    let expected = Version::parse(expected)
+        .with_context(|| format!("invalid expected runtime version {expected}"))?;
+    if version != &expected {
+        bail!(
+            "incompatible microsandbox runtime version at {}: expected {}, found {}",
+            path.display(),
+            expected,
+            version
+        );
+    }
+    Ok(())
 }
 
 fn private_home_from(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Result<PathBuf> {
@@ -115,7 +155,7 @@ fn private_home_from(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Res
     Ok(data_home.join("appliance").join("microsandbox"))
 }
 
-fn ensure_private_dir(path: &Path) -> Result<PathBuf> {
+pub(crate) fn ensure_private_dir(path: &Path) -> Result<PathBuf> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
@@ -235,7 +275,25 @@ mod tests {
 
         let again = provision_embedded(&home).await.unwrap();
         assert_eq!(again, runtime);
+        assert_eq!(runtime.runtime_version(), "0.8.7");
+        assert_eq!(runtime.archive_sha256(), EMBEDDED_RUNTIME_SHA256);
 
         fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn rejects_incompatible_runtime_version() {
+        let path = Path::new("/tmp/msb");
+        let expected = Version::parse("0.8.7").unwrap();
+        assert!(validate_runtime_version(&expected, "0.8.7", path).is_ok());
+        let newer = Version::parse("0.9.0").unwrap();
+        let error = validate_runtime_version(&newer, "0.8.7", path).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("incompatible microsandbox runtime version")
+        );
+        assert!(error.to_string().contains("0.8.7"));
+        assert!(error.to_string().contains("0.9.0"));
     }
 }

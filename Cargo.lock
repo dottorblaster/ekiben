@@ -203,10 +203,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossterm",
+ "hex",
  "kvm-ioctls",
  "libc",
  "microsandbox",
  "scopeguard",
+ "serde",
+ "serde_json",
+ "sha2",
  "tokio",
 ]
 

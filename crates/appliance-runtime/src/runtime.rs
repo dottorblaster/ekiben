@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use microsandbox::sandbox::PullPolicy;
+use microsandbox::snapshot::SnapshotReference;
 use microsandbox::{Context as _, LocalContext, Sandbox as MicrosandboxSandbox};
 
+use crate::cache::{Cache, ImportedImage, RuntimeIdentity};
 use crate::provisioning::{default_home, provision_embedded};
 
 static NEXT_SANDBOX_ID: AtomicU64 = AtomicU64::new(0);
@@ -72,6 +74,8 @@ pub struct Runtime {
     context: LocalContext,
     config: RuntimeConfig,
     archive: Option<PathBuf>,
+    cache: Cache,
+    runtime_identity: RuntimeIdentity,
 }
 
 impl Runtime {
@@ -99,11 +103,21 @@ impl Runtime {
     async fn with_archive(config: RuntimeConfig, archive: Option<PathBuf>) -> Result<Self> {
         let home = default_home()?;
         let provisioned = provision_embedded(&home).await?;
+        let runtime_identity = RuntimeIdentity {
+            archive_sha256: provisioned.archive_sha256().to_owned(),
+            version: provisioned.runtime_version().to_owned(),
+        };
+        let cache = Cache::from_env()?;
+        cache
+            .ensure_provisioning_metadata(&runtime_identity)
+            .await?;
         let context = provisioned.local_context()?;
         Ok(Self {
             context,
             config,
             archive,
+            cache,
+            runtime_identity,
         })
     }
 
@@ -115,20 +129,69 @@ impl Runtime {
         let id = unique_sandbox_id();
         let inner = match &self.archive {
             Some(archive) => {
-                let imported = self
-                    .context
-                    .checkpoints()
-                    .load(archive, None)
+                let context = &self.context;
+                let (metadata, _) = self
+                    .cache
+                    .ensure_offline_image(
+                        archive,
+                        &self.runtime_identity,
+                        |metadata| {
+                            let reference = metadata.snapshot_reference.clone();
+                            let expected_digest = metadata.snapshot_digest.clone();
+                            async move {
+                                let path = Path::new(&reference);
+                                if !path.starts_with(context.snapshots_dir()) || !path.is_dir() {
+                                    return Ok(false);
+                                }
+                                let checkpoint = context
+                                    .checkpoints()
+                                    .open_ref(SnapshotReference::path(&reference))
+                                    .await
+                                    .with_context(|| {
+                                        format!("failed to open cached snapshot {}", path.display())
+                                    })?;
+                                if checkpoint.digest() != expected_digest {
+                                    bail!(
+                                        "cached snapshot {} digest mismatch: expected {}, found {}",
+                                        path.display(),
+                                        expected_digest,
+                                        checkpoint.digest()
+                                    );
+                                }
+                                Ok(true)
+                            }
+                        },
+                        |blob_path| {
+                            let context = &self.context;
+                            async move {
+                                let imported = context
+                                    .checkpoints()
+                                    .load(&blob_path, None)
+                                    .await
+                                    .with_context(|| {
+                                    format!(
+                                        "failed to import offline image archive {}",
+                                        blob_path.display()
+                                    )
+                                })?;
+                                Ok(ImportedImage {
+                                    snapshot_id: imported.id().to_owned(),
+                                    snapshot_digest: imported.digest().to_owned(),
+                                    snapshot_reference: imported.reference().value().to_owned(),
+                                })
+                            }
+                        },
+                    )
                     .await
                     .with_context(|| {
                         format!(
-                            "failed to import archive into isolated runtime store: {}",
+                            "failed to provision offline guest image from archive {}",
                             archive.display()
                         )
                     })?;
                 self.context
                     .sandboxes()
-                    .restore_ref(imported.reference())
+                    .restore_ref(SnapshotReference::path(metadata.snapshot_reference))
                     .name(id.clone())
                     .cpus(self.config.cpus)
                     .memory(self.config.memory_mib)
