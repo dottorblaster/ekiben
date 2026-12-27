@@ -10,9 +10,11 @@ use ekiben_bundle::{BundleReader, BundleWriter, FOOTER_SIZE, MAGIC};
 use serde::{Deserialize, Serialize};
 
 use crate::cache::Cache;
+use crate::definition::validate_output_name;
 use crate::export::export_image;
 use crate::runtime::{Runtime, RuntimeConfig, validate_resources};
-use crate::workspace::WorkspaceDefinition;
+use crate::volume::{VolumeDefinition, validate_volumes};
+use crate::workspace::{WorkspaceDefinition, canonical_workspace_target};
 
 const MANIFEST_SCHEMA: u32 = 1;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -27,7 +29,11 @@ pub struct EkibenManifest {
     pub cpus: u8,
     pub memory_mib: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appliance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceDefinition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<VolumeDefinition>,
 }
 
 impl EkibenManifest {
@@ -45,8 +51,25 @@ impl EkibenManifest {
         if self.entrypoint.trim().is_empty() {
             bail!("ekiben entrypoint must not be empty");
         }
-        if let Some(workspace) = &self.workspace {
-            workspace.validate()?;
+        let workspace_target = match &self.workspace {
+            Some(workspace) => {
+                workspace.validate()?;
+                Some(canonical_workspace_target(&workspace.target)?)
+            }
+            None => None,
+        };
+        validate_volumes(
+            self.volumes
+                .iter()
+                .map(|volume| (volume.name.as_str(), volume.target.as_str())),
+            workspace_target.as_deref(),
+        )?;
+        if !self.volumes.is_empty() || self.appliance.is_some() {
+            let appliance = self
+                .appliance
+                .as_deref()
+                .context("ekiben manifest with volumes requires an appliance identity")?;
+            validate_output_name(appliance)?;
         }
         validate_resources(self.cpus, self.memory_mib)
     }
@@ -54,6 +77,7 @@ impl EkibenManifest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildConfig {
+    pub appliance: Option<String>,
     pub image: String,
     pub entrypoint: String,
     pub args: Vec<String>,
@@ -61,6 +85,7 @@ pub struct BuildConfig {
     pub cpus: u8,
     pub memory_mib: u32,
     pub workspace: Option<WorkspaceDefinition>,
+    pub volumes: Vec<VolumeDefinition>,
     pub force: bool,
 }
 
@@ -72,8 +97,25 @@ impl BuildConfig {
         if self.entrypoint.trim().is_empty() {
             bail!("ekiben entrypoint must not be empty");
         }
-        if let Some(workspace) = &self.workspace {
-            workspace.validate()?;
+        let workspace_target = match &self.workspace {
+            Some(workspace) => {
+                workspace.validate()?;
+                Some(canonical_workspace_target(&workspace.target)?)
+            }
+            None => None,
+        };
+        validate_volumes(
+            self.volumes
+                .iter()
+                .map(|volume| (volume.name.as_str(), volume.target.as_str())),
+            workspace_target.as_deref(),
+        )?;
+        if !self.volumes.is_empty() || self.appliance.is_some() {
+            let appliance = self
+                .appliance
+                .as_deref()
+                .context("ekiben manifest with volumes requires an appliance identity")?;
+            validate_output_name(appliance)?;
         }
         validate_resources(self.cpus, self.memory_mib)
     }
@@ -94,7 +136,9 @@ async fn build_ekiben_from_executable(executable: &Path, config: BuildConfig) ->
         args: config.args,
         cpus: config.cpus,
         memory_mib: config.memory_mib,
+        appliance: config.appliance,
         workspace: config.workspace,
+        volumes: config.volumes,
     };
     manifest.validate()?;
     validate_output(&config.output, config.force)?;
@@ -173,12 +217,20 @@ impl BundledEkiben {
             Some(workspace) => Some(workspace.resolve()?),
             None => None,
         };
+        let volumes = self
+            .manifest
+            .volumes
+            .iter()
+            .map(VolumeDefinition::resolve)
+            .collect::<Result<Vec<_>>>()?;
         let mut config = RuntimeConfig::new(
             self.manifest.image.clone(),
             self.manifest.cpus,
             self.manifest.memory_mib,
         );
+        config.appliance = self.manifest.appliance.clone();
         config.workspace = workspace;
+        config.volumes = volumes;
         Runtime::with_temporary_archive(config, archive_path, temporary).await
     }
 }
@@ -366,7 +418,9 @@ mod tests {
             args: vec!["-c".into(), "true".into()],
             cpus: 1,
             memory_mib: 512,
+            appliance: None,
             workspace: None,
+            volumes: Vec::new(),
         };
         assert!(valid.validate().is_ok());
 
@@ -416,6 +470,69 @@ mod tests {
     }
 
     #[test]
+    fn validates_manifest_volumes_and_appliance_identity() {
+        let mut manifest = EkibenManifest {
+            schema: MANIFEST_SCHEMA,
+            image: "alpine:latest".into(),
+            entrypoint: "/bin/sh".into(),
+            args: Vec::new(),
+            cpus: 1,
+            memory_mib: 512,
+            appliance: None,
+            workspace: None,
+            volumes: vec![VolumeDefinition {
+                name: "data".into(),
+                target: "/data".into(),
+            }],
+        };
+        assert!(manifest.validate().is_err());
+
+        manifest.appliance = Some("demo".into());
+        assert!(manifest.validate().is_ok());
+
+        manifest.volumes.push(VolumeDefinition {
+            name: "other".into(),
+            target: "/data/".into(),
+        });
+        assert!(manifest.validate().is_err());
+
+        manifest.volumes = vec![VolumeDefinition {
+            name: "data".into(),
+            target: "/data".into(),
+        }];
+        manifest.appliance = Some("../bad".into());
+        assert!(manifest.validate().is_err());
+    }
+
+    #[test]
+    fn serializes_and_deserializes_volumes() {
+        let manifest = EkibenManifest {
+            schema: MANIFEST_SCHEMA,
+            image: "alpine:latest".into(),
+            entrypoint: "/bin/sh".into(),
+            args: Vec::new(),
+            cpus: 1,
+            memory_mib: 512,
+            appliance: Some("demo".into()),
+            workspace: None,
+            volumes: vec![
+                VolumeDefinition {
+                    name: "data".into(),
+                    target: "/data".into(),
+                },
+                VolumeDefinition {
+                    name: "cache".into(),
+                    target: "/cache".into(),
+                },
+            ],
+        };
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let parsed: EkibenManifest = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed, manifest);
+        parsed.validate().unwrap();
+    }
+
+    #[test]
     fn deserializes_manifest_without_workspace() {
         let manifest: EkibenManifest = serde_json::from_value(serde_json::json!({
             "schema": MANIFEST_SCHEMA,
@@ -446,7 +563,9 @@ mod tests {
             args: vec!["-c".into()],
             cpus: 2,
             memory_mib: 256,
+            appliance: None,
             workspace: None,
+            volumes: Vec::new(),
         };
         let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
 
@@ -534,7 +653,9 @@ mod tests {
             args: Vec::new(),
             cpus: 1,
             memory_mib: 512,
+            appliance: None,
             workspace: None,
+            volumes: Vec::new(),
         };
         let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
         assemble_bundle(&executable_path, &image_path, &manifest_bytes, &bundle_path).unwrap();

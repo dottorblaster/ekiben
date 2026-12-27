@@ -10,8 +10,10 @@ use microsandbox::snapshot::SnapshotReference;
 use microsandbox::{Context as _, LocalContext, Sandbox as MicrosandboxSandbox};
 
 use crate::cache::{Cache, ImportedImage, RuntimeIdentity, TemporaryFile};
+use crate::definition::validate_output_name;
 use crate::provisioning::{default_home, provision_embedded};
-use crate::workspace::{WorkspaceConfig, WorkspaceMode};
+use crate::volume::{VolumeConfig, canonical_volume_target, native_volume_name, validate_volumes};
+use crate::workspace::{WorkspaceConfig, WorkspaceMode, canonical_workspace_target};
 
 static NEXT_SANDBOX_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -20,7 +22,9 @@ pub struct RuntimeConfig {
     pub image: String,
     pub cpus: u8,
     pub memory_mib: u32,
+    pub appliance: Option<String>,
     pub workspace: Option<WorkspaceConfig>,
+    pub volumes: Vec<VolumeConfig>,
 }
 
 impl RuntimeConfig {
@@ -29,7 +33,9 @@ impl RuntimeConfig {
             image: image.into(),
             cpus,
             memory_mib,
+            appliance: None,
             workspace: None,
+            volumes: Vec::new(),
         }
     }
 
@@ -37,8 +43,27 @@ impl RuntimeConfig {
         if self.image.trim().is_empty() {
             bail!("runtime image reference must not be empty");
         }
-        if let Some(workspace) = &self.workspace {
-            workspace.validate()?;
+        let workspace_target = match &self.workspace {
+            Some(workspace) => {
+                workspace.validate()?;
+                Some(canonical_workspace_target(&workspace.target)?)
+            }
+            None => None,
+        };
+        validate_volumes(
+            self.volumes
+                .iter()
+                .map(|volume| (volume.name.as_str(), volume.target.as_str())),
+            workspace_target.as_deref(),
+        )?;
+        if !self.volumes.is_empty() {
+            let appliance = self
+                .appliance
+                .as_deref()
+                .context("runtime volumes require an appliance identity")?;
+            validate_output_name(appliance)?;
+        } else if let Some(appliance) = &self.appliance {
+            validate_output_name(appliance)?;
         }
         validate_resources(self.cpus, self.memory_mib)
     }
@@ -137,7 +162,9 @@ impl Runtime {
             image: String::new(),
             cpus,
             memory_mib,
+            appliance: None,
             workspace: None,
+            volumes: Vec::new(),
         };
         Self::with_archive(config, Some(archive)).await
     }
@@ -182,8 +209,30 @@ impl Runtime {
         &self.config
     }
 
+    fn resolved_volumes(&self) -> Result<Vec<(String, String)>> {
+        if self.config.volumes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let appliance = self
+            .config
+            .appliance
+            .as_deref()
+            .context("runtime volumes require an appliance identity")?;
+        self.config
+            .volumes
+            .iter()
+            .map(|volume| {
+                Ok((
+                    canonical_volume_target(&volume.target)?,
+                    native_volume_name(appliance, &volume.name),
+                ))
+            })
+            .collect()
+    }
+
     pub async fn create_sandbox(&self) -> Result<Sandbox> {
         let id = unique_sandbox_id();
+        let volumes = self.resolved_volumes()?;
         let inner = match &self.archive {
             Some(archive) => {
                 let archive_path = archive.path();
@@ -262,6 +311,12 @@ impl Runtime {
                             configure_workspace_mount(workspace, mount)
                         });
                 }
+                for (target, volume_name) in &volumes {
+                    let volume_name = volume_name.clone();
+                    builder = builder.volume(target.clone(), move |mount| {
+                        mount.named_with(volume_name, |volume| volume.ensure_exists())
+                    });
+                }
                 builder.restore().await.with_context(|| {
                     format!(
                         "failed to create sandbox {id} from archive {}",
@@ -283,6 +338,12 @@ impl Runtime {
                         .volume(workspace.target.clone(), |mount| {
                             configure_workspace_mount(workspace, mount)
                         });
+                }
+                for (target, volume_name) in &volumes {
+                    let volume_name = volume_name.clone();
+                    builder = builder.volume(target.clone(), move |mount| {
+                        mount.named_with(volume_name, |volume| volume.ensure_exists())
+                    });
                 }
                 builder
                     .create()
@@ -471,6 +532,34 @@ mod tests {
         assert_ne!(first, second);
         assert!(first.len() <= microsandbox::MAX_SANDBOX_NAME_BYTES);
         assert!(microsandbox::validate_sandbox_name(&first).is_ok());
+    }
+
+    #[test]
+    fn validates_runtime_volume_config() {
+        let mut config = RuntimeConfig::new("alpine:latest", 1, 512);
+        config.volumes = vec![VolumeConfig::new("data", "/data")];
+        assert!(config.validate().is_err());
+
+        config.appliance = Some("demo".into());
+        assert!(config.validate().is_ok());
+
+        config.volumes = vec![
+            VolumeConfig::new("data", "/data"),
+            VolumeConfig::new("other", "/data/"),
+        ];
+        assert!(config.validate().is_err());
+
+        config.volumes = vec![VolumeConfig::new("data", "/workspace")];
+        config.workspace = Some(WorkspaceConfig {
+            host: PathBuf::from("/tmp/workspace"),
+            target: "/workspace".into(),
+            mode: WorkspaceMode::ReadWrite,
+        });
+        assert!(config.validate().is_err());
+
+        config.volumes = Vec::new();
+        config.appliance = Some("../escape".into());
+        assert!(config.validate().is_err());
     }
 
     #[test]

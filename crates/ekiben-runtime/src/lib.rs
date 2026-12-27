@@ -6,6 +6,7 @@ mod export;
 mod interactive;
 mod provisioning;
 mod runtime;
+mod volume;
 mod workspace;
 
 pub use bundle::{BuildConfig, BundledEkiben, EkibenManifest, build_ekiben};
@@ -18,4 +19,5 @@ pub use doctor::{
 };
 pub use export::export_image;
 pub use runtime::{CommandOutput, Runtime, RuntimeConfig, Sandbox};
+pub use volume::{VolumeConfig, VolumeDefinition};
 pub use workspace::{WorkspaceConfig, WorkspaceDefinition, WorkspaceMode};

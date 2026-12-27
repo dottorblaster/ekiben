@@ -6,7 +6,8 @@ use serde::Deserialize;
 
 use crate::bundle::BuildConfig;
 use crate::runtime::validate_resources;
-use crate::workspace::WorkspaceDefinition;
+use crate::volume::{VolumeDefinition, validate_volumes};
+use crate::workspace::{WorkspaceDefinition, canonical_workspace_target};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +18,8 @@ pub struct EkibenDefinition {
     pub resources: ResourcesDefinition,
     #[serde(default)]
     pub workspace: Option<WorkspaceDefinition>,
+    #[serde(default)]
+    pub volumes: Vec<VolumeDefinition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -83,9 +86,19 @@ impl EkibenDefinition {
             bail!("ekiben workload entrypoint must not be empty");
         }
         validate_resources(self.resources.cpus, self.resources.memory_mib)?;
-        if let Some(workspace) = &self.workspace {
-            workspace.validate()?;
-        }
+        let workspace_target = match &self.workspace {
+            Some(workspace) => {
+                workspace.validate()?;
+                Some(canonical_workspace_target(&workspace.target)?)
+            }
+            None => None,
+        };
+        validate_volumes(
+            self.volumes
+                .iter()
+                .map(|volume| (volume.name.as_str(), volume.target.as_str())),
+            workspace_target.as_deref(),
+        )?;
         Ok(())
     }
 
@@ -103,29 +116,35 @@ pub fn resolve_build_config(
     definition: Option<&EkibenDefinition>,
     overrides: BuildOverrides,
 ) -> Result<BuildConfig> {
-    let (image, entrypoint, output, cpus, memory_mib, workspace) = match definition {
-        Some(definition) => {
-            definition.validate()?;
-            (
-                definition.system.image.clone(),
-                definition.workload.entrypoint.clone(),
-                definition.default_output(),
-                definition.resources.cpus,
-                definition.resources.memory_mib,
-                definition.workspace.clone(),
-            )
-        }
-        None => (
-            String::new(),
-            String::new(),
-            PathBuf::new(),
-            DEFAULT_CPUS,
-            DEFAULT_MEMORY_MIB,
-            None,
-        ),
-    };
+    let (appliance, image, entrypoint, output, cpus, memory_mib, workspace, volumes) =
+        match definition {
+            Some(definition) => {
+                definition.validate()?;
+                (
+                    Some(definition.ekiben.name.clone()),
+                    definition.system.image.clone(),
+                    definition.workload.entrypoint.clone(),
+                    definition.default_output(),
+                    definition.resources.cpus,
+                    definition.resources.memory_mib,
+                    definition.workspace.clone(),
+                    definition.volumes.clone(),
+                )
+            }
+            None => (
+                None,
+                String::new(),
+                String::new(),
+                PathBuf::new(),
+                DEFAULT_CPUS,
+                DEFAULT_MEMORY_MIB,
+                None,
+                Vec::new(),
+            ),
+        };
 
     let config = BuildConfig {
+        appliance,
         image: overrides.image.unwrap_or(image),
         entrypoint: overrides.entrypoint.unwrap_or(entrypoint),
         args: overrides.args,
@@ -133,6 +152,7 @@ pub fn resolve_build_config(
         cpus: overrides.cpus.unwrap_or(cpus),
         memory_mib: overrides.memory_mib.unwrap_or(memory_mib),
         workspace,
+        volumes,
         force: overrides.force,
     };
     config.validate()?;
@@ -142,7 +162,7 @@ pub fn resolve_build_config(
 const DEFAULT_CPUS: u8 = 1;
 const DEFAULT_MEMORY_MIB: u32 = 512;
 
-fn validate_output_name(name: &str) -> Result<()> {
+pub(crate) fn validate_output_name(name: &str) -> Result<()> {
     if name.trim().is_empty() {
         bail!("ekiben name must not be empty");
     }
@@ -383,6 +403,66 @@ memory_mib = 1024
             .is_err()
         );
     }
+    #[test]
+    fn parses_repeated_volume_sections() {
+        let with_volumes = format!(
+            "{}\n[[volumes]]\nname = \"data\"\ntarget = \"/var/lib/data\"\n\n[[volumes]]\nname = \"cache\"\ntarget = \"/cache\"\n",
+            valid_definition()
+        );
+        let definition = EkibenDefinition::parse(&with_volumes).unwrap();
+        assert_eq!(
+            definition.volumes,
+            vec![
+                VolumeDefinition {
+                    name: "data".into(),
+                    target: "/var/lib/data".into(),
+                },
+                VolumeDefinition {
+                    name: "cache".into(),
+                    target: "/cache".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_volume_sections() {
+        let base = format!(
+            "{}\n[[volumes]]\nname = \"data\"\ntarget = \"/data\"\n",
+            valid_definition()
+        );
+        let invalid = [
+            base.replace("name = \"data\"", "name = \"../data\""),
+            base.replace("name = \"data\"", "name = \"-data\""),
+            base.replace("name = \"data\"", "name = \"data\"\nextra = true"),
+            base.replace("target = \"/data\"", "target = \"data\""),
+            base.replace("target = \"/data\"", "target = \"/\""),
+            base.replace("target = \"/data\"", "target = \"/data/../etc\""),
+            base.replace("target = \"/data\"", "target = \"/data:bad\""),
+            format!(
+                "{}{}\n",
+                base, "[[volumes]]\nname = \"data\"\ntarget = \"/other\""
+            ),
+            format!(
+                "{}{}\n",
+                base, "[[volumes]]\nname = \"other\"\ntarget = \"/data/\""
+            ),
+        ];
+        for invalid in invalid {
+            assert!(
+                EkibenDefinition::parse(&invalid).is_err(),
+                "accepted invalid volume manifest:\n{invalid}"
+            );
+        }
+        let workspace_collision = format!(
+            "{}{}{}",
+            valid_definition(),
+            "\n[workspace]\nsource = \"cwd\"\ntarget = \"/workspace\"\nmode = \"rw\"\n",
+            "[[volumes]]\nname = \"data\"\ntarget = \"/workspace/\"\n"
+        );
+        assert!(EkibenDefinition::parse(&workspace_collision).is_err());
+    }
+
     #[test]
     fn parses_workspace_section() {
         let with_workspace = format!(
