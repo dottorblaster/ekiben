@@ -4,12 +4,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
+use microsandbox::sandbox::MountBuilder;
 use microsandbox::sandbox::PullPolicy;
 use microsandbox::snapshot::SnapshotReference;
 use microsandbox::{Context as _, LocalContext, Sandbox as MicrosandboxSandbox};
 
 use crate::cache::{Cache, ImportedImage, RuntimeIdentity, TemporaryFile};
 use crate::provisioning::{default_home, provision_embedded};
+use crate::workspace::{WorkspaceConfig, WorkspaceMode};
 
 static NEXT_SANDBOX_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -18,6 +20,7 @@ pub struct RuntimeConfig {
     pub image: String,
     pub cpus: u8,
     pub memory_mib: u32,
+    pub workspace: Option<WorkspaceConfig>,
 }
 
 impl RuntimeConfig {
@@ -26,12 +29,16 @@ impl RuntimeConfig {
             image: image.into(),
             cpus,
             memory_mib,
+            workspace: None,
         }
     }
 
     fn validate(&self) -> Result<()> {
         if self.image.trim().is_empty() {
             bail!("runtime image reference must not be empty");
+        }
+        if let Some(workspace) = &self.workspace {
+            workspace.validate()?;
         }
         validate_resources(self.cpus, self.memory_mib)
     }
@@ -55,6 +62,15 @@ fn validate_archive(archive: &Path) -> Result<()> {
         bail!("runtime archive path is a directory: {}", archive.display());
     }
     Ok(())
+}
+
+fn configure_workspace_mount(workspace: &WorkspaceConfig, mount: MountBuilder) -> MountBuilder {
+    let mount = mount.bind(workspace.host.clone());
+    if workspace.mode == WorkspaceMode::ReadOnly {
+        mount.readonly()
+    } else {
+        mount
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +137,7 @@ impl Runtime {
             image: String::new(),
             cpus,
             memory_mib,
+            workspace: None,
         };
         Self::with_archive(config, Some(archive)).await
     }
@@ -230,32 +247,48 @@ impl Runtime {
                             archive_path.display()
                         )
                     })?;
-                self.context
+                let mut builder = self
+                    .context
                     .sandboxes()
                     .restore_ref(SnapshotReference::path(metadata.snapshot_reference))
                     .name(id.clone())
                     .cpus(self.config.cpus)
                     .memory(self.config.memory_mib)
-                    .pull_policy(PullPolicy::Never)
-                    .restore()
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "failed to create sandbox {id} from archive {}",
-                            archive_path.display()
-                        )
-                    })?
+                    .pull_policy(PullPolicy::Never);
+                if let Some(workspace) = &self.config.workspace {
+                    builder = builder
+                        .workdir(workspace.target.clone())
+                        .volume(workspace.target.clone(), |mount| {
+                            configure_workspace_mount(workspace, mount)
+                        });
+                }
+                builder.restore().await.with_context(|| {
+                    format!(
+                        "failed to create sandbox {id} from archive {}",
+                        archive_path.display()
+                    )
+                })?
             }
-            None => self
-                .context
-                .sandboxes()
-                .builder(id.clone())
-                .image(self.config.image.as_str())
-                .cpus(self.config.cpus)
-                .memory(self.config.memory_mib)
-                .create()
-                .await
-                .with_context(|| format!("failed to create sandbox {id}"))?,
+            None => {
+                let mut builder = self
+                    .context
+                    .sandboxes()
+                    .builder(id.clone())
+                    .image(self.config.image.as_str())
+                    .cpus(self.config.cpus)
+                    .memory(self.config.memory_mib);
+                if let Some(workspace) = &self.config.workspace {
+                    builder = builder
+                        .workdir(workspace.target.clone())
+                        .volume(workspace.target.clone(), |mount| {
+                            configure_workspace_mount(workspace, mount)
+                        });
+                }
+                builder
+                    .create()
+                    .await
+                    .with_context(|| format!("failed to create sandbox {id}"))?
+            }
         };
         Ok(Sandbox {
             id,
@@ -390,6 +423,32 @@ mod tests {
                 .validate()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn validates_runtime_workspace_config() {
+        let workspace = WorkspaceConfig {
+            host: PathBuf::from("/tmp/workspace"),
+            target: "/workspace".into(),
+            mode: WorkspaceMode::ReadOnly,
+        };
+        let mut config = RuntimeConfig::new("alpine:latest", 1, 512);
+        config.workspace = Some(workspace);
+        assert!(config.validate().is_ok());
+
+        config.workspace = Some(WorkspaceConfig {
+            host: PathBuf::from("relative"),
+            target: "/workspace".into(),
+            mode: WorkspaceMode::ReadWrite,
+        });
+        assert!(config.validate().is_err());
+
+        config.workspace = Some(WorkspaceConfig {
+            host: PathBuf::from("/tmp/workspace"),
+            target: "/workspace/../etc".into(),
+            mode: WorkspaceMode::ReadWrite,
+        });
+        assert!(config.validate().is_err());
     }
 
     #[test]

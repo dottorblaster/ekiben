@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 use crate::bundle::BuildConfig;
 use crate::runtime::validate_resources;
+use crate::workspace::WorkspaceDefinition;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +15,8 @@ pub struct ApplianceDefinition {
     pub system: SystemDefinition,
     pub workload: WorkloadDefinition,
     pub resources: ResourcesDefinition,
+    #[serde(default)]
+    pub workspace: Option<WorkspaceDefinition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -79,7 +82,11 @@ impl ApplianceDefinition {
         if self.workload.entrypoint.trim().is_empty() {
             bail!("appliance workload entrypoint must not be empty");
         }
-        validate_resources(self.resources.cpus, self.resources.memory_mib)
+        validate_resources(self.resources.cpus, self.resources.memory_mib)?;
+        if let Some(workspace) = &self.workspace {
+            workspace.validate()?;
+        }
+        Ok(())
     }
 
     pub fn default_output(&self) -> PathBuf {
@@ -96,7 +103,7 @@ pub fn resolve_build_config(
     definition: Option<&ApplianceDefinition>,
     overrides: BuildOverrides,
 ) -> Result<BuildConfig> {
-    let (image, entrypoint, output, cpus, memory_mib) = match definition {
+    let (image, entrypoint, output, cpus, memory_mib, workspace) = match definition {
         Some(definition) => {
             definition.validate()?;
             (
@@ -105,6 +112,7 @@ pub fn resolve_build_config(
                 definition.default_output(),
                 definition.resources.cpus,
                 definition.resources.memory_mib,
+                definition.workspace.clone(),
             )
         }
         None => (
@@ -113,6 +121,7 @@ pub fn resolve_build_config(
             PathBuf::new(),
             DEFAULT_CPUS,
             DEFAULT_MEMORY_MIB,
+            None,
         ),
     };
 
@@ -123,6 +132,7 @@ pub fn resolve_build_config(
         output: overrides.output.unwrap_or(output),
         cpus: overrides.cpus.unwrap_or(cpus),
         memory_mib: overrides.memory_mib.unwrap_or(memory_mib),
+        workspace,
         force: overrides.force,
     };
     config.validate()?;
@@ -372,5 +382,38 @@ memory_mib = 1024
             )
             .is_err()
         );
+    }
+    #[test]
+    fn parses_workspace_section() {
+        let with_workspace = format!(
+            "{}\n[workspace]\nsource = \"cwd\"\ntarget = \"/workspace\"\nmode = \"ro\"\n",
+            valid_definition()
+        );
+        let definition = ApplianceDefinition::parse(&with_workspace).unwrap();
+        let workspace = definition.workspace.unwrap();
+        assert_eq!(workspace.source, "cwd");
+        assert_eq!(workspace.target, "/workspace");
+        assert_eq!(workspace.mode, crate::WorkspaceMode::ReadOnly);
+    }
+
+    #[test]
+    fn rejects_invalid_workspace_sections() {
+        let base = format!(
+            "{}\n[workspace]\nsource = \"cwd\"\ntarget = \"/workspace\"\nmode = \"rw\"\n",
+            valid_definition()
+        );
+        for invalid in [
+            base.replace("source = \"cwd\"", "source = \"home\""),
+            base.replace("target = \"/workspace\"", "target = \"workspace\""),
+            base.replace("target = \"/workspace\"", "target = \"/\""),
+            base.replace("target = \"/workspace\"", "target = \"/workspace/../etc\""),
+            base.replace("mode = \"rw\"", "mode = \"readonly\""),
+            base.replace("mode = \"rw\"", "mode = \"rw\"\nextra = true"),
+        ] {
+            assert!(
+                ApplianceDefinition::parse(&invalid).is_err(),
+                "accepted invalid workspace manifest:\n{invalid}"
+            );
+        }
     }
 }

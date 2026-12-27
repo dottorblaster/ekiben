@@ -6,6 +6,7 @@ mod export;
 mod interactive;
 mod provisioning;
 mod runtime;
+mod workspace;
 
 pub use bundle::{ApplianceManifest, BuildConfig, BundledAppliance, build_appliance};
 pub use definition::{
@@ -17,3 +18,4 @@ pub use doctor::{
 };
 pub use export::export_image;
 pub use runtime::{CommandOutput, Runtime, RuntimeConfig, Sandbox};
+pub use workspace::{WorkspaceConfig, WorkspaceDefinition, WorkspaceMode};

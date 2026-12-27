@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::cache::Cache;
 use crate::export::export_image;
 use crate::runtime::{Runtime, RuntimeConfig, validate_resources};
+use crate::workspace::WorkspaceDefinition;
 
 const MANIFEST_SCHEMA: u32 = 1;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -25,6 +26,8 @@ pub struct ApplianceManifest {
     pub args: Vec<String>,
     pub cpus: u8,
     pub memory_mib: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceDefinition>,
 }
 
 impl ApplianceManifest {
@@ -42,6 +45,9 @@ impl ApplianceManifest {
         if self.entrypoint.trim().is_empty() {
             bail!("appliance entrypoint must not be empty");
         }
+        if let Some(workspace) = &self.workspace {
+            workspace.validate()?;
+        }
         validate_resources(self.cpus, self.memory_mib)
     }
 }
@@ -54,6 +60,7 @@ pub struct BuildConfig {
     pub output: PathBuf,
     pub cpus: u8,
     pub memory_mib: u32,
+    pub workspace: Option<WorkspaceDefinition>,
     pub force: bool,
 }
 
@@ -64,6 +71,9 @@ impl BuildConfig {
         }
         if self.entrypoint.trim().is_empty() {
             bail!("appliance entrypoint must not be empty");
+        }
+        if let Some(workspace) = &self.workspace {
+            workspace.validate()?;
         }
         validate_resources(self.cpus, self.memory_mib)
     }
@@ -84,6 +94,7 @@ async fn build_appliance_from_executable(executable: &Path, config: BuildConfig)
         args: config.args,
         cpus: config.cpus,
         memory_mib: config.memory_mib,
+        workspace: config.workspace,
     };
     manifest.validate()?;
     validate_output(&config.output, config.force)?;
@@ -158,11 +169,16 @@ impl BundledAppliance {
         drop(archive_file);
 
         let archive_path = temporary.path().to_path_buf();
-        let config = RuntimeConfig::new(
+        let workspace = match &self.manifest.workspace {
+            Some(workspace) => Some(workspace.resolve()?),
+            None => None,
+        };
+        let mut config = RuntimeConfig::new(
             self.manifest.image.clone(),
             self.manifest.cpus,
             self.manifest.memory_mib,
         );
+        config.workspace = workspace;
         Runtime::with_temporary_archive(config, archive_path, temporary).await
     }
 }
@@ -353,6 +369,7 @@ mod tests {
             args: vec!["-c".into(), "true".into()],
             cpus: 1,
             memory_mib: 512,
+            workspace: None,
         };
         assert!(valid.validate().is_ok());
 
@@ -372,9 +389,48 @@ mod tests {
         invalid.cpus = 0;
         assert!(invalid.validate().is_err());
 
+        let mut invalid = valid.clone();
+        invalid.workspace = Some(WorkspaceDefinition {
+            source: "home".into(),
+            target: "/workspace".into(),
+            mode: crate::WorkspaceMode::ReadOnly,
+        });
+        assert!(invalid.validate().is_err());
+
+        let mut invalid = valid.clone();
+        invalid.workspace = Some(WorkspaceDefinition {
+            source: "cwd".into(),
+            target: "workspace".into(),
+            mode: crate::WorkspaceMode::ReadWrite,
+        });
+        assert!(invalid.validate().is_err());
+
+        let mut with_workspace = valid.clone();
+        with_workspace.workspace = Some(WorkspaceDefinition {
+            source: "cwd".into(),
+            target: "/workspace".into(),
+            mode: crate::WorkspaceMode::ReadOnly,
+        });
+        assert!(with_workspace.validate().is_ok());
+
         let mut invalid = valid;
         invalid.memory_mib = 0;
         assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn deserializes_manifest_without_workspace() {
+        let manifest: ApplianceManifest = serde_json::from_value(serde_json::json!({
+            "schema": MANIFEST_SCHEMA,
+            "image": "alpine:latest",
+            "entrypoint": "/bin/sh",
+            "args": [],
+            "cpus": 1,
+            "memory_mib": 512
+        }))
+        .unwrap();
+        assert!(manifest.workspace.is_none());
+        manifest.validate().unwrap();
     }
 
     #[test]
@@ -393,6 +449,7 @@ mod tests {
             args: vec!["-c".into()],
             cpus: 2,
             memory_mib: 256,
+            workspace: None,
         };
         let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
 
@@ -480,6 +537,7 @@ mod tests {
             args: Vec::new(),
             cpus: 1,
             memory_mib: 512,
+            workspace: None,
         };
         let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
         assemble_bundle(&executable_path, &image_path, &manifest_bytes, &bundle_path).unwrap();
