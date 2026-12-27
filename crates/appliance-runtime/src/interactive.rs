@@ -284,7 +284,11 @@ async fn write_guest_output(
     output
         .write_all(data)
         .await
-        .with_context(|| format!("failed to write guest {stream}"))
+        .with_context(|| format!("failed to write guest {stream}"))?;
+    output
+        .flush()
+        .await
+        .with_context(|| format!("failed to flush guest {stream}"))
 }
 
 async fn wait_for_resize(signal: Option<&mut tokio::signal::unix::Signal>) {
