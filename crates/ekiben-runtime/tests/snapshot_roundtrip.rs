@@ -3,7 +3,6 @@ use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 use ekiben_runtime::{Runtime, RuntimeConfig};
@@ -94,11 +93,7 @@ impl Drop for EnvGuard {
 
 fn unique_suffix() -> String {
     let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    format!("{}-{timestamp:x}-{sequence:x}", std::process::id())
+    format!("{}-{sequence}", std::process::id())
 }
 
 fn provisioned_context(runtime_home: &Path) -> Result<LocalContext> {

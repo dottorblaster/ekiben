@@ -1509,6 +1509,7 @@ dependencies = [
  "anyhow",
  "clap",
  "ekiben-runtime",
+ "libc",
  "tokio",
 ]
 

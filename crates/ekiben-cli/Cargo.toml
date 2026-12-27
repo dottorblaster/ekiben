@@ -14,3 +14,6 @@ anyhow.workspace = true
 clap.workspace = true
 ekiben-runtime.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+libc.workspace = true

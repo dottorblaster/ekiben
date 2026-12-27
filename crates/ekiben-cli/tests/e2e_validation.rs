@@ -1,11 +1,11 @@
+use std::ffi::CString;
 use std::fs;
-use std::io::Read as _;
+use std::io::{self, Read as _};
+use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
-use std::time::{Duration, Instant};
 
 static NEXT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -184,19 +184,154 @@ fn assert_sandbox_clean(env: &LaunchEnv) {
         sandboxes.display()
     );
 
-    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let processes = processes_referencing(&env.data);
         if processes.is_empty() {
             break;
         }
+        for pid in processes {
+            wait_for_process_exit(pid);
+        }
+    }
+}
+
+fn open_pidfd(pid: u32) -> Option<OwnedFd> {
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::c_long, 0) };
+    if fd < 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            return None;
+        }
+        panic!("failed to open pidfd for process {pid}: {error}");
+    }
+    Some(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) })
+}
+
+fn wait_for_process_exit(pid: u32) {
+    let Some(pidfd) = open_pidfd(pid) else {
+        return;
+    };
+    let mut descriptor = libc::pollfd {
+        fd: pidfd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        let ready = unsafe { libc::poll(&mut descriptor, 1, 10_000) };
+        if ready > 0 {
+            return;
+        }
+        if ready == 0 {
+            panic!("sandbox process {pid} did not exit");
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        panic!("failed to wait for sandbox process {pid}: {error}");
+    }
+}
+
+struct FileWatcher {
+    fd: OwnedFd,
+    directory: PathBuf,
+    target: String,
+}
+
+impl FileWatcher {
+    fn new(directory: &Path, target: &str) -> Self {
+        let c_directory = CString::new(directory.as_os_str().as_encoded_bytes())
+            .expect("watch directory contains NUL");
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
         assert!(
-            Instant::now() < deadline,
-            "sandbox processes still reference {}: {:?}",
-            env.data.display(),
-            processes
+            fd >= 0,
+            "failed to create inotify descriptor: {}",
+            io::Error::last_os_error()
         );
-        thread::sleep(Duration::from_millis(100));
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let mask = libc::IN_CREATE | libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO;
+        let watch = unsafe { libc::inotify_add_watch(fd.as_raw_fd(), c_directory.as_ptr(), mask) };
+        assert!(
+            watch >= 0,
+            "failed to watch {}: {}",
+            directory.display(),
+            io::Error::last_os_error()
+        );
+        Self {
+            fd,
+            directory: directory.to_path_buf(),
+            target: target.to_string(),
+        }
+    }
+
+    fn wait_for_file_or_child_exit(&self, child: &mut Child) {
+        let ready_path = self.directory.join(&self.target);
+        if ready_path.is_file() {
+            return;
+        }
+        let Some(pidfd) = open_pidfd(child.id()) else {
+            let status = child
+                .wait()
+                .expect("failed to wait for interrupted appliance");
+            panic!("interrupted appliance exited early with {status}");
+        };
+        let mut descriptors = [
+            libc::pollfd {
+                fd: self.fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: pidfd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        loop {
+            let ready = unsafe {
+                libc::poll(
+                    descriptors.as_mut_ptr(),
+                    descriptors.len() as libc::nfds_t,
+                    -1,
+                )
+            };
+            if ready < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                panic!("failed to wait for ready file: {error}");
+            }
+            if descriptors[1].revents != 0 {
+                let status = child
+                    .wait()
+                    .expect("failed to wait for interrupted appliance");
+                panic!("interrupted appliance exited early with {status}");
+            }
+            if descriptors[0].revents & libc::POLLIN != 0 {
+                let mut buffer = [0u8; 4096];
+                let count = unsafe {
+                    libc::read(
+                        self.fd.as_raw_fd(),
+                        buffer.as_mut_ptr().cast(),
+                        buffer.len(),
+                    )
+                };
+                if count < 0 {
+                    let error = io::Error::last_os_error();
+                    if error.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    panic!("failed to read inotify event: {error}");
+                }
+                if ready_path.is_file() {
+                    return;
+                }
+            }
+            for descriptor in &mut descriptors {
+                descriptor.revents = 0;
+            }
+        }
     }
 }
 
@@ -256,20 +391,6 @@ fn offline_image_count(cache_home: &Path) -> usize {
                 .count()
         })
         .unwrap_or(0)
-}
-
-fn wait_for_exit(child: &mut Child, timeout: Duration) -> ExitStatus {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(status) = child.try_wait().expect("failed to poll child") {
-            return status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            panic!("child did not exit within {timeout:?}");
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
 }
 
 #[test]
@@ -371,7 +492,7 @@ printf "concurrent-{index}""#
 
     let interrupt_cwd = root.path.join("iw");
     fs::create_dir_all(&interrupt_cwd).unwrap();
-    let ready = interrupt_cwd.join("ready.txt");
+    let watcher = FileWatcher::new(&interrupt_cwd, "ready.txt");
     let mut child = app_command(
         &app,
         &env,
@@ -382,24 +503,17 @@ printf "concurrent-{index}""#
     .stderr(Stdio::null())
     .spawn()
     .expect("failed to spawn interrupted appliance");
-    let deadline = Instant::now() + Duration::from_secs(90);
-    while !ready.is_file() {
-        if let Some(status) = child.try_wait().expect("failed to poll child") {
-            panic!("interrupted appliance exited early with {status}");
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("guest did not start before interrupt deadline");
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    let kill = Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
-        .status()
-        .expect("failed to invoke kill");
-    assert!(kill.success());
-    let interrupted = wait_for_exit(&mut child, Duration::from_secs(30));
+    watcher.wait_for_file_or_child_exit(&mut child);
+    let result = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    assert_eq!(
+        result,
+        0,
+        "failed to send SIGTERM: {}",
+        io::Error::last_os_error()
+    );
+    let interrupted = child
+        .wait()
+        .expect("failed to wait for interrupted appliance");
     assert_eq!(interrupted.code(), Some(143));
     assert_sandbox_clean(&env);
 }
