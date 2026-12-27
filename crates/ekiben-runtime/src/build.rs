@@ -41,6 +41,30 @@ pub async fn execute_build_plan(sandbox: &Sandbox, plan: &BuildPlan) -> Result<(
     .await
 }
 
+pub(crate) async fn execute_build_plan_on_raw(
+    sandbox: &microsandbox::Sandbox,
+    plan: &BuildPlan,
+) -> Result<()> {
+    execute_steps(plan, |command| async move {
+        let output = sandbox
+            .exec(command.program, command.args)
+            .await
+            .context("failed to execute command in build sandbox")?;
+        let stdout = output
+            .stdout()
+            .context("guest command stdout is not valid UTF-8")?;
+        let stderr = output
+            .stderr()
+            .context("guest command stderr is not valid UTF-8")?;
+        Ok(CommandOutput {
+            exit_code: output.status().code,
+            stdout,
+            stderr,
+        })
+    })
+    .await
+}
+
 async fn execute_steps<F, Fut>(plan: &BuildPlan, mut execute: F) -> Result<()>
 where
     F: FnMut(ScriptCommand) -> Fut,

@@ -1,20 +1,57 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const IMAGE: &str = "alpine:latest";
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
-fn temp_root(name: &str) -> PathBuf {
+fn temp_root(_name: &str) -> PathBuf {
     let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
     let home = std::env::var_os("HOME").expect("HOME must be set for build test");
     let mut path = PathBuf::from(home);
-    path.push(format!(".ab{}-{name}-{sequence}", std::process::id()));
+    path.push(format!(".eb{}-{sequence}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
     path
+}
+
+fn isolated_build(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ekiben"));
+    command
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("HOME", root.join("home"))
+        .env_remove("MSB_PATH")
+        .env_remove("MSB_LIBKRUNFW_PATH");
+    command
+}
+
+fn runtime_store(root: &Path) -> PathBuf {
+    root.join("data").join("ekiben").join("microsandbox")
+}
+
+fn snapshot_group_count(store_home: &Path) -> usize {
+    fs::read_dir(store_home.join("snapshots"))
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| !name.starts_with('.'))
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+fn sandbox_count(store_home: &Path) -> usize {
+    fs::read_dir(store_home.join("sandboxes"))
+        .map(|entries| entries.filter_map(Result::ok).count())
+        .unwrap_or(0)
 }
 
 #[test]
@@ -127,6 +164,206 @@ fn builds_standalone_alpine_shell_and_runs_non_interactive_command() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8(run.stdout).unwrap(), "bundled-ok");
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+#[ignore = "requires /dev/kvm and access to the alpine:latest OCI image"]
+fn builds_with_system_and_harness_provisioning() {
+    let root = temp_root("provision");
+    let manifest = root.join("Ekiben.toml");
+    let output = root.join("provisioned");
+    fs::write(
+        &manifest,
+        r#"[ekiben]
+name = "provisioned"
+version = "0.1.0"
+
+[system]
+image = "alpine:latest"
+setup = """
+#!/bin/sh
+mkdir -p /opt/ekiben
+printf setup > /opt/ekiben/setup
+"""
+
+[harness]
+install = """
+#!/bin/sh
+[ "$(cat /opt/ekiben/setup)" = "setup" ]
+printf harness > /opt/ekiben/harness
+"""
+
+[workload]
+entrypoint = "/bin/sh"
+
+[resources]
+cpus = 2
+memory_mib = 1024
+"#,
+    )
+    .unwrap();
+
+    let build = isolated_build(&root)
+        .args(["build", "-f"])
+        .arg(&manifest)
+        .arg("--output")
+        .arg(&output)
+        .output()
+        .expect("failed to execute ekiben build");
+    assert!(
+        build.status.success(),
+        "build stderr: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let mode = fs::metadata(&output).unwrap().permissions().mode();
+    assert_ne!(mode & 0o111, 0, "built output is not executable");
+    let store = runtime_store(&root);
+    assert_eq!(sandbox_count(&store), 0);
+    assert_eq!(snapshot_group_count(&store), 0);
+
+    let run = Command::new(&output)
+        .args([
+            "-c",
+            "printf '%s:%s' \"$(cat /opt/ekiben/setup)\" \"$(cat /opt/ekiben/harness)\"",
+        ])
+        .env("XDG_DATA_HOME", root.join("run-data"))
+        .env("XDG_CACHE_HOME", root.join("run-cache"))
+        .env("HOME", root.join("run-home"))
+        .env_remove("MSB_PATH")
+        .env_remove("MSB_LIBKRUNFW_PATH")
+        .output()
+        .expect("failed to execute built ekiben");
+    assert!(
+        run.status.success(),
+        "run stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8(run.stdout).unwrap(), "setup:harness");
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+#[ignore = "requires /dev/kvm and access to the alpine:latest OCI image"]
+fn failed_provisioning_does_not_publish_and_cleans_up() {
+    let root = temp_root("provision-fail");
+    let manifest = root.join("Ekiben.toml");
+    let output = root.join("output");
+    fs::write(
+        &manifest,
+        r#"[ekiben]
+name = "failed-provisioning"
+version = "0.1.0"
+
+[system]
+image = "alpine:latest"
+setup = """
+#!/bin/sh
+printf boom >&2
+exit 42
+"""
+
+[workload]
+entrypoint = "/bin/sh"
+
+[resources]
+cpus = 1
+memory_mib = 512
+"#,
+    )
+    .unwrap();
+
+    let build = isolated_build(&root)
+        .args(["build", "-f"])
+        .arg(&manifest)
+        .arg("--output")
+        .arg(&output)
+        .output()
+        .expect("failed to execute ekiben build");
+    assert!(!build.status.success());
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(stderr.contains("system setup"), "stderr: {stderr}");
+    assert!(stderr.contains("42"), "stderr: {stderr}");
+    assert!(!output.exists());
+    let store = runtime_store(&root);
+    assert_eq!(sandbox_count(&store), 0);
+    assert_eq!(snapshot_group_count(&store), 0);
+
+    fs::write(&output, b"keep me").unwrap();
+    let forced = isolated_build(&root)
+        .args(["build", "-f"])
+        .arg(&manifest)
+        .arg("--output")
+        .arg(&output)
+        .arg("--force")
+        .output()
+        .expect("failed to execute ekiben build");
+    assert!(!forced.status.success());
+    assert_eq!(fs::read(&output).unwrap(), b"keep me");
+    assert_eq!(sandbox_count(&store), 0);
+    assert_eq!(snapshot_group_count(&store), 0);
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+#[ignore = "requires /dev/kvm and access to the alpine:latest OCI image"]
+fn builds_definition_without_provisioning() {
+    let root = temp_root("plain");
+    let manifest = root.join("Ekiben.toml");
+    let output = root.join("plain");
+    fs::write(
+        &manifest,
+        r#"[ekiben]
+name = "plain"
+version = "0.1.0"
+
+[system]
+image = "alpine:latest"
+
+[workload]
+entrypoint = "/bin/sh"
+
+[resources]
+cpus = 1
+memory_mib = 512
+"#,
+    )
+    .unwrap();
+
+    let build = isolated_build(&root)
+        .args(["build", "-f"])
+        .arg(&manifest)
+        .arg("--output")
+        .arg(&output)
+        .output()
+        .expect("failed to execute ekiben build");
+    assert!(
+        build.status.success(),
+        "build stderr: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let store = runtime_store(&root);
+    assert_eq!(sandbox_count(&store), 0);
+    assert_eq!(snapshot_group_count(&store), 0);
+
+    let run = Command::new(&output)
+        .args(["-c", "printf plain-ok"])
+        .env("XDG_DATA_HOME", root.join("run-data"))
+        .env("XDG_CACHE_HOME", root.join("run-cache"))
+        .env("HOME", root.join("run-home"))
+        .env_remove("MSB_PATH")
+        .env_remove("MSB_LIBKRUNFW_PATH")
+        .output()
+        .expect("failed to execute built ekiben");
+    assert!(
+        run.status.success(),
+        "run stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8(run.stdout).unwrap(), "plain-ok");
 
     fs::remove_dir_all(&root).unwrap();
 }

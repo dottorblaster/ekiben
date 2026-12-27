@@ -1,10 +1,13 @@
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
-use microsandbox::RegistryAuth;
 use microsandbox::context::Context as _;
 use microsandbox::sandbox::PullPolicy;
+use microsandbox::{NetworkPolicy, RegistryAuth};
 
+use crate::build::execute_build_plan_on_raw;
+use crate::build_plan::BuildPlan;
+use crate::config::validate_resources;
 use crate::provisioning::{default_home, provision_embedded};
 use crate::runtime::unique_sandbox_id;
 
@@ -12,28 +15,54 @@ const EXPORT_CPUS: u8 = 1;
 const EXPORT_MEMORY_MIB: u32 = 512;
 
 pub async fn export_image(image: &str, output: impl AsRef<Path>) -> Result<()> {
+    export_with_plan(
+        image,
+        EXPORT_CPUS,
+        EXPORT_MEMORY_MIB,
+        &BuildPlan::default(),
+        output,
+    )
+    .await
+}
+
+pub(crate) async fn export_with_plan(
+    image: &str,
+    cpus: u8,
+    memory_mib: u32,
+    plan: &BuildPlan,
+    output: impl AsRef<Path>,
+) -> Result<()> {
     let output = output.as_ref();
     validate_export(image, output)?;
+    validate_resources(cpus, memory_mib)?;
 
     let home = default_home()?;
     let provisioned = provision_embedded(&home).await?;
     let context = provisioned.local_context()?;
 
     let name = unique_sandbox_id();
-    let sandbox = context
+    let builder = context
         .sandboxes()
         .builder(name.clone())
         .image(image)
-        .cpus(EXPORT_CPUS)
-        .memory(EXPORT_MEMORY_MIB)
+        .cpus(cpus)
+        .memory(memory_mib)
         .pull_policy(PullPolicy::IfMissing)
-        .registry(|registry| registry.auth(RegistryAuth::Anonymous))
-        .disable_network()
+        .registry(|registry| registry.auth(RegistryAuth::Anonymous));
+    let builder = if plan.is_empty() {
+        builder.disable_network()
+    } else {
+        builder.network(|network| network.enabled(true).policy(NetworkPolicy::default()))
+    };
+    let sandbox = builder
         .create()
         .await
         .with_context(|| format!("failed to create temporary export sandbox for {image}"))?;
 
     let capture = async {
+        execute_build_plan_on_raw(&sandbox, plan)
+            .await
+            .context("failed to execute build provisioning plan")?;
         sandbox
             .stop()
             .await

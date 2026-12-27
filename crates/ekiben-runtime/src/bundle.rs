@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cache::Cache;
 use crate::config::{BuildConfig, validate_appliance_settings};
-use crate::export::export_image;
+use crate::export::{export_image, export_with_plan};
 use crate::runtime::{Runtime, RuntimeConfig};
 use crate::volume::VolumeDefinition;
 use crate::workspace::WorkspaceDefinition;
@@ -91,9 +91,19 @@ async fn build_ekiben_from_executable(executable: &Path, config: BuildConfig) ->
     let temp_dir = TempDir::create(parent)?;
     let archive_path = temp_dir.path().join("image.msb");
 
-    export_image(&manifest.image, &archive_path)
+    let exported = if config.build_plan.is_empty() {
+        export_image(&manifest.image, &archive_path).await
+    } else {
+        export_with_plan(
+            &manifest.image,
+            config.cpus,
+            config.memory_mib,
+            &config.build_plan,
+            &archive_path,
+        )
         .await
-        .with_context(|| format!("failed to export guest image {}", manifest.image))?;
+    };
+    exported.with_context(|| format!("failed to export guest image {}", manifest.image))?;
 
     let manifest_bytes =
         serde_json::to_vec(&manifest).context("failed to serialize ekiben manifest")?;
