@@ -3,7 +3,7 @@ use std::io::{BufWriter, Read as _, Seek as _, SeekFrom};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 use ekiben_bundle::{BundleReader, BundleWriter, FOOTER_SIZE, MAGIC};
@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::cache::Cache;
 use crate::config::{BuildConfig, validate_appliance_settings};
-use crate::export::{export_image, export_with_plan};
+use crate::export::{export_image_with_progress, export_with_plan};
+use crate::progress::{BuildProgress, BuildStage};
 use crate::runtime::{Runtime, RuntimeConfig};
 use crate::volume::VolumeDefinition;
 use crate::workspace::WorkspaceDefinition;
@@ -82,17 +83,19 @@ fn manifest_from_build_config(config: &BuildConfig) -> EkibenManifest {
 }
 
 async fn build_ekiben_from_executable(executable: &Path, config: BuildConfig) -> Result<()> {
+    let started = Instant::now();
     config.validate()?;
     let manifest = manifest_from_build_config(&config);
     manifest.validate()?;
     validate_output(&config.output, config.force)?;
 
+    let progress = BuildProgress::enabled();
     let parent = output_parent(&config.output)?;
     let temp_dir = TempDir::create(parent)?;
     let archive_path = temp_dir.path().join("image.msb");
 
     let exported = if config.build_plan.is_empty() {
-        export_image(&manifest.image, &archive_path).await
+        export_image_with_progress(&manifest.image, &archive_path, progress).await
     } else {
         export_with_plan(
             &manifest.image,
@@ -100,16 +103,31 @@ async fn build_ekiben_from_executable(executable: &Path, config: BuildConfig) ->
             config.memory_mib,
             &config.build_plan,
             &archive_path,
+            progress,
         )
         .await
     };
     exported.with_context(|| format!("failed to export guest image {}", manifest.image))?;
 
-    let manifest_bytes =
-        serde_json::to_vec(&manifest).context("failed to serialize ekiben manifest")?;
+    progress.stage(BuildStage::PackagingExecutable);
+    let package_stage = || format!("failed stage {}", BuildStage::PackagingExecutable.label());
+    let manifest_bytes = serde_json::to_vec(&manifest)
+        .context("failed to serialize ekiben manifest")
+        .with_context(package_stage)?;
     let temp_output = temp_dir.path().join("output");
-    assemble_bundle(executable, &archive_path, &manifest_bytes, &temp_output)?;
-    publish_output(&temp_output, &config.output, config.force)?;
+    assemble_bundle(executable, &archive_path, &manifest_bytes, &temp_output)
+        .with_context(package_stage)?;
+    publish_output(&temp_output, &config.output, config.force).with_context(package_stage)?;
+
+    let size = fs::metadata(&config.output)
+        .with_context(|| {
+            format!(
+                "failed to measure built executable {}",
+                config.output.display()
+            )
+        })?
+        .len();
+    progress.success(&config.output, size, started.elapsed());
     Ok(())
 }
 

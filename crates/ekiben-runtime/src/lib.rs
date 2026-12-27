@@ -7,8 +7,10 @@ mod definition;
 mod doctor;
 mod export;
 mod interactive;
+mod progress;
 mod provisioning;
 mod runtime;
+mod stream;
 mod volume;
 mod workspace;
 

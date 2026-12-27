@@ -8,6 +8,7 @@ use microsandbox::{NetworkPolicy, RegistryAuth};
 use crate::build::execute_build_plan_on_raw;
 use crate::build_plan::BuildPlan;
 use crate::config::validate_resources;
+use crate::progress::{BuildProgress, BuildStage};
 use crate::provisioning::{default_home, provision_embedded};
 use crate::runtime::unique_sandbox_id;
 
@@ -21,6 +22,23 @@ pub async fn export_image(image: &str, output: impl AsRef<Path>) -> Result<()> {
         EXPORT_MEMORY_MIB,
         &BuildPlan::default(),
         output,
+        BuildProgress::silent(),
+    )
+    .await
+}
+
+pub(crate) async fn export_image_with_progress(
+    image: &str,
+    output: impl AsRef<Path>,
+    progress: BuildProgress,
+) -> Result<()> {
+    export_with_plan(
+        image,
+        EXPORT_CPUS,
+        EXPORT_MEMORY_MIB,
+        &BuildPlan::default(),
+        output,
+        progress,
     )
     .await
 }
@@ -31,14 +49,20 @@ pub(crate) async fn export_with_plan(
     memory_mib: u32,
     plan: &BuildPlan,
     output: impl AsRef<Path>,
+    progress: BuildProgress,
 ) -> Result<()> {
     let output = output.as_ref();
     validate_export(image, output)?;
     validate_resources(cpus, memory_mib)?;
 
+    progress.stage(BuildStage::PreparingBaseImage);
     let home = default_home()?;
-    let provisioned = provision_embedded(&home).await?;
-    let context = provisioned.local_context()?;
+    let provisioned = provision_embedded(&home)
+        .await
+        .with_context(|| format!("failed stage {}", BuildStage::PreparingBaseImage.label()))?;
+    let context = provisioned
+        .local_context()
+        .with_context(|| format!("failed stage {}", BuildStage::PreparingBaseImage.label()))?;
 
     let name = unique_sandbox_id();
     let builder = context
@@ -57,20 +81,26 @@ pub(crate) async fn export_with_plan(
     let sandbox = builder
         .create()
         .await
-        .with_context(|| format!("failed to create temporary export sandbox for {image}"))?;
+        .with_context(|| format!("failed to create temporary export sandbox for {image}"))
+        .with_context(|| format!("failed stage {}", BuildStage::PreparingBaseImage.label()))?;
 
     let capture = async {
-        execute_build_plan_on_raw(&sandbox, plan)
+        execute_build_plan_on_raw(&sandbox, plan, progress)
             .await
             .context("failed to execute build provisioning plan")?;
-        sandbox
-            .stop()
-            .await
-            .context("failed to stop temporary export sandbox")?;
-        sandbox
-            .snapshot_with(&name, |options| options)
-            .await
-            .context("failed to capture guest filesystem snapshot")
+        progress.stage(BuildStage::CapturingFilesystem);
+        async {
+            sandbox
+                .stop()
+                .await
+                .context("failed to stop temporary export sandbox")?;
+            sandbox
+                .snapshot_with(&name, |options| options)
+                .await
+                .context("failed to capture guest filesystem snapshot")
+        }
+        .await
+        .with_context(|| format!("failed stage {}", BuildStage::CapturingFilesystem.label()))
     }
     .await;
 
@@ -89,7 +119,8 @@ pub(crate) async fn export_with_plan(
         .checkpoint
         .save_with(output, |options| options.with_image())
         .await
-        .with_context(|| format!("failed to export snapshot archive to {}", output.display()));
+        .with_context(|| format!("failed to export snapshot archive to {}", output.display()))
+        .with_context(|| format!("failed stage {}", BuildStage::CapturingFilesystem.label()));
     let snapshot_cleaned = created
         .snapshot
         .remove()

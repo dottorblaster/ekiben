@@ -3,7 +3,9 @@ use std::future::Future;
 use anyhow::{Context as _, Result, bail};
 
 use crate::build_plan::BuildPlan;
-use crate::runtime::{CommandOutput, Sandbox};
+use crate::progress::{BuildProgress, BuildStage};
+use crate::runtime::Sandbox;
+use crate::stream::stream_exec_output;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -16,6 +18,13 @@ impl Stage {
         match self {
             Self::SystemSetup => "system setup",
             Self::HarnessInstall => "harness installation",
+        }
+    }
+
+    fn progress(self) -> BuildStage {
+        match self {
+            Self::SystemSetup => BuildStage::ProvisioningSystem,
+            Self::HarnessInstall => BuildStage::InstallingHarness,
         }
     }
 }
@@ -35,8 +44,9 @@ impl ScriptCommand {
 }
 
 pub async fn execute_build_plan(sandbox: &Sandbox, plan: &BuildPlan) -> Result<()> {
-    execute_steps(plan, |command| async move {
-        sandbox.exec(command.program, command.args).await
+    execute_steps(plan, BuildProgress::enabled(), |command| async move {
+        let mut handle = sandbox.exec_stream(command.program, command.args).await?;
+        stream_exec_output(&mut handle).await
     })
     .await
 }
@@ -44,31 +54,26 @@ pub async fn execute_build_plan(sandbox: &Sandbox, plan: &BuildPlan) -> Result<(
 pub(crate) async fn execute_build_plan_on_raw(
     sandbox: &microsandbox::Sandbox,
     plan: &BuildPlan,
+    progress: BuildProgress,
 ) -> Result<()> {
-    execute_steps(plan, |command| async move {
-        let output = sandbox
-            .exec(command.program, command.args)
+    execute_steps(plan, progress, |command| async move {
+        let mut handle = sandbox
+            .exec_stream(command.program, command.args)
             .await
             .context("failed to execute command in build sandbox")?;
-        let stdout = output
-            .stdout()
-            .context("guest command stdout is not valid UTF-8")?;
-        let stderr = output
-            .stderr()
-            .context("guest command stderr is not valid UTF-8")?;
-        Ok(CommandOutput {
-            exit_code: output.status().code,
-            stdout,
-            stderr,
-        })
+        stream_exec_output(&mut handle).await
     })
     .await
 }
 
-async fn execute_steps<F, Fut>(plan: &BuildPlan, mut execute: F) -> Result<()>
+async fn execute_steps<F, Fut>(
+    plan: &BuildPlan,
+    progress: BuildProgress,
+    mut execute: F,
+) -> Result<()>
 where
     F: FnMut(ScriptCommand) -> Fut,
-    Fut: Future<Output = Result<CommandOutput>>,
+    Fut: Future<Output = Result<i32>>,
 {
     if plan.is_empty() {
         return Ok(());
@@ -81,22 +86,16 @@ where
         let Some(script) = script else {
             continue;
         };
-        let output = execute(ScriptCommand::new(script))
+        progress.stage(stage.progress());
+        let exit_code = execute(ScriptCommand::new(script))
             .await
             .with_context(|| format!("failed to execute {} in build sandbox", stage.as_str()))?;
-        if !output.success() {
-            if output.stderr.is_empty() {
-                bail!(
-                    "{} failed with exit status {}",
-                    stage.as_str(),
-                    output.exit_code
-                );
-            }
+        if exit_code != 0 {
             bail!(
-                "{} failed with exit status {}: {}",
+                "failed stage {} ({}): exit status {}",
+                stage.progress().label(),
                 stage.as_str(),
-                output.exit_code,
-                output.stderr
+                exit_code
             );
         }
     }
@@ -109,22 +108,6 @@ mod tests {
 
     use super::*;
 
-    fn success() -> CommandOutput {
-        CommandOutput {
-            exit_code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-        }
-    }
-
-    fn failure(exit_code: i32) -> CommandOutput {
-        CommandOutput {
-            exit_code,
-            stdout: String::new(),
-            stderr: format!("failed with {exit_code}"),
-        }
-    }
-
     #[tokio::test]
     async fn executes_system_setup_then_harness_install() {
         let plan = BuildPlan {
@@ -133,9 +116,9 @@ mod tests {
         };
         let calls = RefCell::new(Vec::new());
 
-        execute_steps(&plan, |command| {
+        execute_steps(&plan, BuildProgress::silent(), |command| {
             calls.borrow_mut().push(command);
-            async { Ok(success()) }
+            async { Ok(0) }
         })
         .await
         .unwrap();
@@ -156,9 +139,9 @@ mod tests {
         };
         let calls = RefCell::new(Vec::new());
 
-        execute_steps(&plan, |command| {
+        execute_steps(&plan, BuildProgress::silent(), |command| {
             calls.borrow_mut().push(command);
-            async { Ok(success()) }
+            async { Ok(0) }
         })
         .await
         .unwrap();
@@ -172,9 +155,9 @@ mod tests {
     async fn empty_plan_returns_without_execution() {
         let mut called = false;
 
-        execute_steps(&BuildPlan::default(), |_| {
+        execute_steps(&BuildPlan::default(), BuildProgress::silent(), |_| {
             called = true;
-            async { Ok(success()) }
+            async { Ok(0) }
         })
         .await
         .unwrap();
@@ -190,14 +173,15 @@ mod tests {
         };
         let calls = RefCell::new(Vec::new());
 
-        let error = execute_steps(&plan, |command| {
+        let error = execute_steps(&plan, BuildProgress::silent(), |command| {
             calls.borrow_mut().push(command);
-            async { Ok(failure(7)) }
+            async { Ok(7) }
         })
         .await
         .unwrap_err();
 
         let message = error.to_string();
+        assert!(message.contains("Provisioning the system"));
         assert!(message.contains("system setup"));
         assert!(message.contains("7"));
         let calls = calls.into_inner();
@@ -213,21 +197,16 @@ mod tests {
         };
         let calls = RefCell::new(Vec::new());
 
-        let error = execute_steps(&plan, |command| {
+        let error = execute_steps(&plan, BuildProgress::silent(), |command| {
             let exit_code = if command.args[2] == "setup" { 0 } else { 9 };
             calls.borrow_mut().push(command);
-            async move {
-                if exit_code == 0 {
-                    Ok(success())
-                } else {
-                    Ok(failure(exit_code))
-                }
-            }
+            async move { Ok(exit_code) }
         })
         .await
         .unwrap_err();
 
         let message = error.to_string();
+        assert!(message.contains("Installing the harness"));
         assert!(message.contains("harness installation"));
         assert!(message.contains("9"));
         assert_eq!(calls.into_inner().len(), 2);

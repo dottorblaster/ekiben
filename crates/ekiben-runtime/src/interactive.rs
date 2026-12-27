@@ -6,7 +6,9 @@ use std::thread::JoinHandle as ThreadHandle;
 
 use anyhow::{Context as _, Result, bail};
 use microsandbox::{ExecControl, ExecEvent, ExecHandle, Sandbox as MicrosandboxSandbox};
-use tokio::io::{AsyncWrite, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
+
+use crate::stream::write_guest_output;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 enum InputEvent {
@@ -274,21 +276,6 @@ async fn stream_session(
             }
         }
     }
-}
-
-async fn write_guest_output(
-    output: &mut (impl AsyncWrite + Unpin),
-    data: &[u8],
-    stream: &str,
-) -> Result<()> {
-    output
-        .write_all(data)
-        .await
-        .with_context(|| format!("failed to write guest {stream}"))?;
-    output
-        .flush()
-        .await
-        .with_context(|| format!("failed to flush guest {stream}"))
 }
 
 async fn wait_for_resize(signal: Option<&mut tokio::signal::unix::Signal>) {
