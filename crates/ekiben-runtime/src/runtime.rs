@@ -394,10 +394,7 @@ pub(crate) fn unique_sandbox_id() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or_default();
-    format!(
-        "appliance-{}-{timestamp:x}-{sequence:x}",
-        std::process::id()
-    )
+    format!("ekiben-{}-{timestamp:x}-{sequence:x}", std::process::id())
 }
 
 #[cfg(test)]
@@ -456,7 +453,7 @@ mod tests {
         assert!(validate_archive(Path::new("alpine.msb")).is_ok());
         assert!(validate_archive(Path::new("")).is_err());
         let directory = std::env::temp_dir().join(format!(
-            "appliance-runtime-test-{}-directory",
+            "ekiben-runtime-test-{}-directory",
             std::process::id()
         ));
         std::fs::create_dir_all(&directory).unwrap();

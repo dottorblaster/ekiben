@@ -1,5 +1,5 @@
 This project is a Rust-based compiler for self-contained,
-executable microVM appliances.
+executable microVM ekibens.
 
 The goal is to turn an arbitrary Linux OCI image and an
 arbitrary executable workload into a single distributable

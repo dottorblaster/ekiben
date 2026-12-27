@@ -152,7 +152,7 @@ fn private_home_from(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Res
         }
     };
 
-    Ok(data_home.join("appliance").join("microsandbox"))
+    Ok(data_home.join("ekiben").join("microsandbox"))
 }
 
 pub(crate) fn ensure_private_dir(path: &Path) -> Result<PathBuf> {
@@ -197,10 +197,7 @@ mod tests {
 
     fn temp_path(name: &str) -> PathBuf {
         let mut path = std::env::temp_dir();
-        path.push(format!(
-            "appliance-sandbox-test-{}-{name}",
-            std::process::id()
-        ));
+        path.push(format!("ekiben-sandbox-test-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         let _ = fs::remove_file(&path);
         path
@@ -210,7 +207,7 @@ mod tests {
     fn resolves_home_from_xdg_data_home() {
         let path = private_home_from(Some(OsStr::new("/tmp/xdg")), Some(OsStr::new("/home/user")))
             .unwrap();
-        assert_eq!(path, PathBuf::from("/tmp/xdg/appliance/microsandbox"));
+        assert_eq!(path, PathBuf::from("/tmp/xdg/ekiben/microsandbox"));
     }
 
     #[test]
@@ -218,7 +215,7 @@ mod tests {
         let path = private_home_from(None, Some(OsStr::new("/home/user"))).unwrap();
         assert_eq!(
             path,
-            PathBuf::from("/home/user/.local/share/appliance/microsandbox")
+            PathBuf::from("/home/user/.local/share/ekiben/microsandbox")
         );
     }
 

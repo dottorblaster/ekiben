@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use appliance_runtime::{DEFAULT_KVM_PATH, check_kvm};
+use ekiben_runtime::{DEFAULT_KVM_PATH, check_kvm};
 
 #[test]
 #[ignore = "requires /dev/kvm and hardware virtualization"]

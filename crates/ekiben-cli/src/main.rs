@@ -4,15 +4,14 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use appliance_runtime::{
-    ApplianceDefinition, BuildConfig, BuildOverrides, BundledAppliance, CommandOutput,
-    DoctorReport, Runtime, RuntimeConfig, Sandbox, build_appliance, export_image,
-    resolve_build_config, run_doctor,
-};
 use clap::{Args, Parser, Subcommand};
+use ekiben_runtime::{
+    BuildConfig, BuildOverrides, BundledEkiben, CommandOutput, DoctorReport, EkibenDefinition,
+    Runtime, RuntimeConfig, Sandbox, build_ekiben, export_image, resolve_build_config, run_doctor,
+};
 
 #[derive(Debug, Parser)]
-#[command(name = "appliance", version, about)]
+#[command(name = "ekiben", version, about)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -100,7 +99,7 @@ async fn bundled_main() -> Option<ExitCode> {
             return Some(ExitCode::FAILURE);
         }
     };
-    let bundled = match BundledAppliance::open(&executable) {
+    let bundled = match BundledEkiben::open(&executable) {
         Ok(Some(bundled)) => bundled,
         Ok(None) => return None,
         Err(error) => {
@@ -147,7 +146,7 @@ async fn build_command(args: BuildArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match build_appliance(config).await {
+    match build_ekiben(config).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");
@@ -158,7 +157,7 @@ async fn build_command(args: BuildArgs) -> ExitCode {
 
 fn resolve_build_args(args: &BuildArgs) -> anyhow::Result<BuildConfig> {
     let definition = match &args.file {
-        Some(path) => Some(ApplianceDefinition::from_path(path)?),
+        Some(path) => Some(EkibenDefinition::from_path(path)?),
         None => None,
     };
     resolve_build_config(
@@ -406,19 +405,18 @@ fn format_report(report: &DoctorReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use appliance_runtime::{DoctorError, HostPlatform, KvmInfo};
+    use ekiben_runtime::{DoctorError, HostPlatform, KvmInfo};
     use std::path::PathBuf;
 
     #[test]
     fn parses_doctor() {
-        let cli = Cli::try_parse_from(["appliance", "doctor"]).unwrap();
+        let cli = Cli::try_parse_from(["ekiben", "doctor"]).unwrap();
         assert!(matches!(cli.command, Some(Command::Doctor)));
     }
 
     #[test]
     fn parses_export() {
-        let cli =
-            Cli::try_parse_from(["appliance", "export", "alpine:latest", "alpine.msb"]).unwrap();
+        let cli = Cli::try_parse_from(["ekiben", "export", "alpine:latest", "alpine.msb"]).unwrap();
         let Some(Command::Export(args)) = cli.command else {
             panic!("expected export command");
         };
@@ -429,12 +427,12 @@ mod tests {
     #[test]
     fn requires_export_image_and_output() {
         let missing_output =
-            Cli::try_parse_from(["appliance", "export", "alpine:latest"]).unwrap_err();
+            Cli::try_parse_from(["ekiben", "export", "alpine:latest"]).unwrap_err();
         assert_eq!(
             missing_output.kind(),
             clap::error::ErrorKind::MissingRequiredArgument
         );
-        let missing_image = Cli::try_parse_from(["appliance", "export"]).unwrap_err();
+        let missing_image = Cli::try_parse_from(["ekiben", "export"]).unwrap_err();
         assert_eq!(
             missing_image.kind(),
             clap::error::ErrorKind::MissingRequiredArgument
@@ -444,7 +442,7 @@ mod tests {
     #[test]
     fn parses_build_options_and_repeated_args() {
         let cli = Cli::try_parse_from([
-            "appliance",
+            "ekiben",
             "build",
             "--image",
             "alpine:latest",
@@ -479,7 +477,7 @@ mod tests {
     #[test]
     fn parses_build_defaults() {
         let cli = Cli::try_parse_from([
-            "appliance",
+            "ekiben",
             "build",
             "--image",
             "alpine:latest",
@@ -501,10 +499,10 @@ mod tests {
     #[test]
     fn parses_build_file_with_overrides() {
         let cli = Cli::try_parse_from([
-            "appliance",
+            "ekiben",
             "build",
             "-f",
-            "Appliance.toml",
+            "Ekiben.toml",
             "--image",
             "busybox:latest",
             "--entrypoint",
@@ -523,7 +521,7 @@ mod tests {
         let Some(Command::Build(args)) = cli.command else {
             panic!("expected build command");
         };
-        assert_eq!(args.file, Some(PathBuf::from("Appliance.toml")));
+        assert_eq!(args.file, Some(PathBuf::from("Ekiben.toml")));
         assert_eq!(args.image.as_deref(), Some("busybox:latest"));
         assert_eq!(args.entrypoint.as_deref(), Some("/bin/sh"));
         assert_eq!(args.args, ["-c"]);
@@ -535,11 +533,11 @@ mod tests {
 
     #[test]
     fn parses_build_file_without_cli_inputs() {
-        let cli = Cli::try_parse_from(["appliance", "build", "-f", "Appliance.toml"]).unwrap();
+        let cli = Cli::try_parse_from(["ekiben", "build", "-f", "Ekiben.toml"]).unwrap();
         let Some(Command::Build(args)) = cli.command else {
             panic!("expected build command");
         };
-        assert_eq!(args.file, Some(PathBuf::from("Appliance.toml")));
+        assert_eq!(args.file, Some(PathBuf::from("Ekiben.toml")));
         assert_eq!(args.image, None);
         assert_eq!(args.entrypoint, None);
         assert_eq!(args.output, None);
@@ -551,7 +549,7 @@ mod tests {
     fn requires_build_inputs_and_output() {
         for missing in [
             &[
-                "appliance",
+                "ekiben",
                 "build",
                 "--entrypoint",
                 "/bin/sh",
@@ -559,7 +557,7 @@ mod tests {
                 "shell",
             ][..],
             &[
-                "appliance",
+                "ekiben",
                 "build",
                 "--image",
                 "alpine:latest",
@@ -567,7 +565,7 @@ mod tests {
                 "shell",
             ][..],
             &[
-                "appliance",
+                "ekiben",
                 "build",
                 "--image",
                 "alpine:latest",
@@ -586,7 +584,7 @@ mod tests {
     #[test]
     fn parses_run_with_defaults_and_command_boundaries() {
         let cli = Cli::try_parse_from([
-            "appliance",
+            "ekiben",
             "run",
             "alpine:latest",
             "--",
@@ -613,7 +611,7 @@ mod tests {
     #[test]
     fn parses_run_resource_flags() {
         let cli = Cli::try_parse_from([
-            "appliance",
+            "ekiben",
             "run",
             "--cpus",
             "2",
@@ -636,7 +634,7 @@ mod tests {
     #[test]
     fn parses_run_archive_input() {
         let cli = Cli::try_parse_from([
-            "appliance",
+            "ekiben",
             "run",
             "--archive",
             "alpine.msb",
@@ -663,7 +661,7 @@ mod tests {
     #[test]
     fn rejects_conflicting_or_missing_run_inputs() {
         let conflict = Cli::try_parse_from([
-            "appliance",
+            "ekiben",
             "run",
             "alpine:latest",
             "--archive",
@@ -674,7 +672,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(conflict.kind(), clap::error::ErrorKind::ArgumentConflict);
 
-        let missing = Cli::try_parse_from(["appliance", "run", "--", "/bin/echo"]).unwrap_err();
+        let missing = Cli::try_parse_from(["ekiben", "run", "--", "/bin/echo"]).unwrap_err();
         assert_eq!(
             missing.kind(),
             clap::error::ErrorKind::MissingRequiredArgument
@@ -683,7 +681,7 @@ mod tests {
 
     #[test]
     fn requires_command_after_separator() {
-        let error = Cli::try_parse_from(["appliance", "run", "alpine:latest"]).unwrap_err();
+        let error = Cli::try_parse_from(["ekiben", "run", "alpine:latest"]).unwrap_err();
         assert_eq!(
             error.kind(),
             clap::error::ErrorKind::MissingRequiredArgument
@@ -694,13 +692,13 @@ mod tests {
     fn parses_interactive_and_tty_flags() {
         for (args, interactive, tty) in [
             (
-                &["appliance", "run", "-i", "alpine:latest", "--", "/bin/sh"][..],
+                &["ekiben", "run", "-i", "alpine:latest", "--", "/bin/sh"][..],
                 true,
                 false,
             ),
             (
                 &[
-                    "appliance",
+                    "ekiben",
                     "run",
                     "--interactive",
                     "alpine:latest",
@@ -711,24 +709,17 @@ mod tests {
                 false,
             ),
             (
-                &["appliance", "run", "-t", "alpine:latest", "--", "/bin/sh"][..],
+                &["ekiben", "run", "-t", "alpine:latest", "--", "/bin/sh"][..],
                 false,
                 true,
             ),
             (
-                &[
-                    "appliance",
-                    "run",
-                    "--tty",
-                    "alpine:latest",
-                    "--",
-                    "/bin/sh",
-                ][..],
+                &["ekiben", "run", "--tty", "alpine:latest", "--", "/bin/sh"][..],
                 false,
                 true,
             ),
             (
-                &["appliance", "run", "-it", "alpine:latest", "--", "/bin/sh"][..],
+                &["ekiben", "run", "-it", "alpine:latest", "--", "/bin/sh"][..],
                 true,
                 true,
             ),
@@ -744,8 +735,7 @@ mod tests {
 
     #[test]
     fn interactive_flags_default_to_false() {
-        let cli =
-            Cli::try_parse_from(["appliance", "run", "alpine:latest", "--", "/bin/sh"]).unwrap();
+        let cli = Cli::try_parse_from(["ekiben", "run", "alpine:latest", "--", "/bin/sh"]).unwrap();
         let Some(Command::Run(parsed)) = cli.command else {
             panic!("expected run command");
         };
@@ -770,7 +760,7 @@ mod tests {
 
     #[test]
     fn parses_version_flag() {
-        let error = Cli::try_parse_from(["appliance", "--version"]).unwrap_err();
+        let error = Cli::try_parse_from(["ekiben", "--version"]).unwrap_err();
         assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
     }
 

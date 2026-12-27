@@ -1,5 +1,5 @@
 use anyhow::Result;
-use appliance_runtime::{Runtime, RuntimeConfig};
+use ekiben_runtime::{Runtime, RuntimeConfig};
 
 fn alpine_config() -> RuntimeConfig {
     RuntimeConfig::new("alpine:latest", 1, 512)
@@ -11,7 +11,7 @@ async fn creates_executes_shuts_down_and_destroys_sandbox() -> Result<()> {
     let runtime = Runtime::new(alpine_config()).await?;
     let sandbox = runtime.create_sandbox().await?;
 
-    assert!(sandbox.id().starts_with("appliance-"));
+    assert!(sandbox.id().starts_with("ekiben-"));
     let output = sandbox.exec("/bin/echo", ["lifecycle-ok"]).await?;
     assert!(output.success());
     assert_eq!(output.stdout.trim(), "lifecycle-ok");

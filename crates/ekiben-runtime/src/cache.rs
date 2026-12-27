@@ -522,7 +522,7 @@ fn cache_root_from(xdg_cache_home: Option<&OsStr>, home: Option<&OsStr>) -> Resu
             home.join(".cache")
         }
     };
-    Ok(cache_home.join("appliance").join("microsandbox"))
+    Ok(cache_home.join("ekiben").join("microsandbox"))
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path, label: &str) -> Result<Option<T>> {
@@ -611,7 +611,7 @@ mod tests {
     fn temp_path(name: &str) -> PathBuf {
         let mut path = std::env::temp_dir();
         path.push(format!(
-            "appliance-cache-test-{}-{}-{name}",
+            "ekiben-cache-test-{}-{}-{name}",
             std::process::id(),
             unique_suffix()
         ));
@@ -643,16 +643,13 @@ mod tests {
             Some(OsStr::new("/home/user")),
         )
         .unwrap();
-        assert_eq!(path, PathBuf::from("/tmp/xdg-cache/appliance/microsandbox"));
+        assert_eq!(path, PathBuf::from("/tmp/xdg-cache/ekiben/microsandbox"));
     }
 
     #[test]
     fn resolves_cache_root_from_user_home() {
         let path = cache_root_from(None, Some(OsStr::new("/home/user"))).unwrap();
-        assert_eq!(
-            path,
-            PathBuf::from("/home/user/.cache/appliance/microsandbox")
-        );
+        assert_eq!(path, PathBuf::from("/home/user/.cache/ekiben/microsandbox"));
     }
 
     #[test]

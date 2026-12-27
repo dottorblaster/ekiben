@@ -1,6 +1,6 @@
 [package]
-name = "appliance-bundle"
-description = "Self-contained appliance bundle format"
+name = "ekiben-bundle"
+description = "Self-contained ekiben bundle format"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

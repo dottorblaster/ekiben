@@ -1,8 +1,6 @@
 use std::io::Cursor;
 
-use appliance_bundle::{
-    BundleReader, BundleWriter, FOOTER_SIZE, FORMAT_VERSION, MAGIC, SHA256_SIZE,
-};
+use ekiben_bundle::{BundleReader, BundleWriter, FOOTER_SIZE, FORMAT_VERSION, MAGIC, SHA256_SIZE};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
@@ -22,7 +20,7 @@ fn sample_bundle() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
     let image = pattern(180_000, 19);
     let manifest_bytes = serde_json::to_vec(&json!({
         "schema": 1,
-        "name": "test-appliance",
+        "name": "test-ekiben",
         "entrypoint": ["/bin/true"],
         "image": {"reference": "alpine:latest", "digest": "sha256:test"}
     }))

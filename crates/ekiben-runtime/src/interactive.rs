@@ -25,7 +25,7 @@ impl InputReader {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let thread = std::thread::Builder::new()
-            .name("appliance-stdin".to_string())
+            .name("ekiben-stdin".to_string())
             .spawn(move || read_stdin(libc::STDIN_FILENO, events, thread_stop))
             .context("failed to start stdin reader thread")?;
         Ok(Self {

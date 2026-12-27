@@ -1,24 +1,24 @@
-# appliance
+# ekiben
 
-`appliance` compiles an arbitrary Linux OCI image and an executable workload into a single native executable. The resulting appliance runs rootless, provisions offline, and uses hardware-backed isolation.
+`ekiben` compiles an arbitrary Linux OCI image and an executable workload into a single native executable. The resulting ekiben runs rootless, provisions offline, and uses hardware-backed isolation.
 
 ## Current status
 
-Initial support targets Linux x86_64 with KVM. MicroVM lifecycle management is provided by the `appliance-runtime` library; the `appliance-cli` crate builds the `appliance` binary.
+Initial support targets Linux x86_64 with KVM. MicroVM lifecycle management is provided by the `ekiben-runtime` library; the `ekiben-cli` crate builds the `ekiben` binary.
 
-`appliance doctor` checks the host platform and verifies that `/dev/kvm` can be opened and used to create an empty VM.
+`ekiben doctor` checks the host platform and verifies that `/dev/kvm` can be opened and used to create an empty VM.
 
-`appliance run IMAGE -- COMMAND ARG...` boots a MicroVM from the OCI image and executes the command inside the guest. `--cpus` defaults to `1` and `--memory` (in MiB) defaults to `512`. Arguments are forwarded without shell construction, guest stdout and stderr are written to the corresponding host streams, and the guest exit code is propagated.
+`ekiben run IMAGE -- COMMAND ARG...` boots a MicroVM from the OCI image and executes the command inside the guest. `--cpus` defaults to `1` and `--memory` (in MiB) defaults to `512`. Arguments are forwarded without shell construction, guest stdout and stderr are written to the corresponding host streams, and the guest exit code is propagated.
 
-`appliance run --archive ARCHIVE -- COMMAND ARG...` is mutually exclusive with `IMAGE`. It imports the self-contained `.msb` archive into the private runtime store, creates a fresh disposable sandbox by restoring the captured filesystem disk, and executes the command inside it. Restoration pins `PullPolicy::Never`, so the archive's bundled OCI image cache is used and a missing image fails explicitly instead of being pulled from a registry. This path provisions the embedded Microsandbox runtime, works from a fresh runtime store with no existing OCI cache, and runs without host network access. Imported offline images and provisioning metadata are cached by SHA-256 digest, so repeated launches reuse the previously imported immutable snapshot while each execution still receives independent writable guest state.
+`ekiben run --archive ARCHIVE -- COMMAND ARG...` is mutually exclusive with `IMAGE`. It imports the self-contained `.msb` archive into the private runtime store, creates a fresh disposable sandbox by restoring the captured filesystem disk, and executes the command inside it. Restoration pins `PullPolicy::Never`, so the archive's bundled OCI image cache is used and a missing image fails explicitly instead of being pulled from a registry. This path provisions the embedded Microsandbox runtime, works from a fresh runtime store with no existing OCI cache, and runs without host network access. Imported offline images and provisioning metadata are cached by SHA-256 digest, so repeated launches reuse the previously imported immutable snapshot while each execution still receives independent writable guest state.
 
 `-i/--interactive` forwards host stdin and streams guest output instead of buffering it. `-t/--tty` allocates a guest pseudo-terminal through the Microsandbox exec PTY facilities; on a host terminal this enables raw mode, terminal resize propagation, and guest-side Ctrl+C handling, and both interactive flags use a scope guard to restore the terminal on exit or error. Host termination signals clean up the sandbox before exiting. Without `-i` or `-t`, the buffered non-interactive execution path is unchanged. Use `-it` for a full interactive terminal session.
 
-`appliance export IMAGE OUTPUT` writes a self-contained Microsandbox `.msb` snapshot archive for the image to `OUTPUT`. The export creates a fresh temporary sandbox from the image alone, stops it, captures a disk-only file snapshot, and saves it with `SaveOpts::with_image()`, the SDK equivalent of `msb snapshot export --with-image`. No guest RAM, host credentials, host mounts, secrets, environment overrides, or existing sandbox state are captured. The temporary sandbox and snapshot group are removed after export, and the resulting archive restores without contacting an OCI registry.
+`ekiben export IMAGE OUTPUT` writes a self-contained Microsandbox `.msb` snapshot archive for the image to `OUTPUT`. The export creates a fresh temporary sandbox from the image alone, stops it, captures a disk-only file snapshot, and saves it with `SaveOpts::with_image()`, the SDK equivalent of `msb snapshot export --with-image`. No guest RAM, host credentials, host mounts, secrets, environment overrides, or existing sandbox state are captured. The temporary sandbox and snapshot group are removed after export, and the resulting archive restores without contacting an OCI registry.
 
-`appliance build --image IMAGE --entrypoint EXECUTABLE --arg ARG ... --output PATH` exports the image, combines the current unbundled `appliance` executable with the exported archive and a JSON manifest in the versioned bundle format, and writes a runnable self-contained ELF executable. `--cpus` defaults to `1` and `--memory` (in MiB) defaults to `512`. `--arg` may be repeated to bake default arguments into the manifest; arguments passed to the built executable are appended to the baked arguments. Output files are published atomically with executable permissions, existing outputs are refused unless `--force` is given, and temporary build files are removed on failure. Running the built executable restores the bundled guest image offline and executes the configured entrypoint.
+`ekiben build --image IMAGE --entrypoint EXECUTABLE --arg ARG ... --output PATH` exports the image, combines the current unbundled `ekiben` executable with the exported archive and a JSON manifest in the versioned bundle format, and writes a runnable self-contained ELF executable. `--cpus` defaults to `1` and `--memory` (in MiB) defaults to `512`. `--arg` may be repeated to bake default arguments into the manifest; arguments passed to the built executable are appended to the baked arguments. Output files are published atomically with executable permissions, existing outputs are refused unless `--force` is given, and temporary build files are removed on failure. Running the built executable restores the bundled guest image offline and executes the configured entrypoint.
 
-`appliance build -f Appliance.toml` reads a declarative TOML appliance definition instead of requiring all build inputs on the command line. Definitions use `[appliance]` (`name`, `version`), `[system]` (`image`), `[workload]` (`entrypoint`), and `[resources]` (`cpus`, `memory_mib`) sections; unknown fields and missing required values are rejected. The appliance `name` is used as the default output executable name when `--output` is omitted, and CLI flags override the corresponding definition values. The TOML schema is separate from the JSON manifest embedded in the built bundle. See `examples/Appliance.toml` and `examples/alpine-uname/Appliance.toml`.
+`ekiben build -f Ekiben.toml` reads a declarative TOML ekiben definition instead of requiring all build inputs on the command line. Definitions use `[ekiben]` (`name`, `version`), `[system]` (`image`), `[workload]` (`entrypoint`), and `[resources]` (`cpus`, `memory_mib`) sections; unknown fields and missing required values are rejected. The ekiben `name` is used as the default output executable name when `--output` is omitted, and CLI flags override the corresponding definition values. The TOML schema is separate from the JSON manifest embedded in the built bundle. See `examples/Ekiben.toml` and `examples/alpine-uname/Ekiben.toml`.
 
 An optional `[workspace]` section shares a host directory into the guest using the Microsandbox native bind-mount facility:
 
@@ -29,14 +29,14 @@ target = "/workspace"
 mode = "rw"
 ```
 
-`source` must be `cwd`. The host directory is resolved from the current working directory when the built appliance executes, never when it is built. `target` must be an absolute, non-root guest path without `..`, and `mode` must be `ro` or `rw`. When configured, `target` also becomes the guest workload working directory. Without a `[workspace]` section, no host directory is shared; only the explicitly selected working directory is exposed, never the host home directory, SSH credentials, container sockets, or host files outside that directory.
+`source` must be `cwd`. The host directory is resolved from the current working directory when the built ekiben executes, never when it is built. `target` must be an absolute, non-root guest path without `..`, and `mode` must be `ro` or `rw`. When configured, `target` also becomes the guest workload working directory. Without a `[workspace]` section, no host directory is shared; only the explicitly selected working directory is exposed, never the host home directory, SSH credentials, container sockets, or host files outside that directory.
 
-`appliance-runtime` exposes a small lifecycle API for local microVM execution. `RuntimeConfig` specifies the OCI image reference, vCPU count, and memory size in MiB. `Runtime` provisions the embedded Microsandbox runtime and creates sandboxes with unique identifiers. `Runtime::from_archive` binds a runtime to an exported archive so sandbox creation imports it into the private runtime store, restores a fresh sandbox with `PullPolicy::Never`, and executes without registry access. `Sandbox` supports command execution, graceful shutdown, and destruction; dropped sandboxes clean up asynchronously.
+`ekiben-runtime` exposes a small lifecycle API for local microVM execution. `RuntimeConfig` specifies the OCI image reference, vCPU count, and memory size in MiB. `Runtime` provisions the embedded Microsandbox runtime and creates sandboxes with unique identifiers. `Runtime::from_archive` binds a runtime to an exported archive so sandbox creation imports it into the private runtime store, restores a fresh sandbox with `PullPolicy::Never`, and executes without registry access. `Sandbox` supports command execution, graceful shutdown, and destruction; dropped sandboxes clean up asynchronously.
 
 The lifecycle example is:
 
 ```bash
-cargo run -p appliance-runtime --example alpine_uname
+cargo run -p ekiben-runtime --example alpine_uname
 ```
 
 The example provisions the embedded runtime, creates a sandbox from `alpine:latest`, runs `/bin/uname -a` inside the guest, prints stdout, and destroys the sandbox.
@@ -45,7 +45,7 @@ The example provisions the embedded runtime, creates a sandbox from `alpine:late
 
 ### SDK version and Cargo features
 
-The latest stable published SDK is `microsandbox` `0.8.7` (`0.9.0-rc.2` is the newer prerelease). `appliance-runtime` depends on the exact stable version `=0.8.7` with default features disabled:
+The latest stable published SDK is `microsandbox` `0.8.7` (`0.9.0-rc.2` is the newer prerelease). `ekiben-runtime` depends on the exact stable version `=0.8.7` with default features disabled:
 
 ```toml
 microsandbox = { version = "=0.8.7", default-features = false, features = ["local", "net", "embed-binaries"] }
@@ -111,8 +111,8 @@ At runtime, provisioning calls `microsandbox::setup::install_runtime` with `Inst
 
 The default private home follows the XDG Base Directory specification:
 
-- `$XDG_DATA_HOME/appliance/microsandbox` when `XDG_DATA_HOME` is set; it must be absolute.
-- `$HOME/.local/share/appliance/microsandbox` otherwise; `HOME` must be absolute.
+- `$XDG_DATA_HOME/ekiben/microsandbox` when `XDG_DATA_HOME` is set; it must be absolute.
+- `$HOME/.local/share/ekiben/microsandbox` otherwise; `HOME` must be absolute.
 
 The directory is created/validated as a real directory (symlinks and non-directories are rejected) with mode `0700`. All sandbox state stays under this private home, including:
 
@@ -129,8 +129,8 @@ The SDK resolves `msb` and `libkrunfw` as a matched pair, spawns the resolved `m
 
 Offline guest images and provisioning metadata are cached under the XDG cache directory:
 
-- `$XDG_CACHE_HOME/appliance/microsandbox` when `XDG_CACHE_HOME` is set; it must be absolute.
-- `$HOME/.cache/appliance/microsandbox` otherwise; `HOME` must be absolute.
+- `$XDG_CACHE_HOME/ekiben/microsandbox` when `XDG_CACHE_HOME` is set; it must be absolute.
+- `$HOME/.cache/ekiben/microsandbox` otherwise; `HOME` must be absolute.
 
 Cache directories are created and enforced as real directories with mode `0700`, and cache files use mode `0600`. The layout is content-addressed by lowercase SHA-256 digests:
 
@@ -145,7 +145,7 @@ Imports and restores still use Microsandbox's own snapshot descriptors and bundl
 
 ### Offline image export
 
-`export_image` in `appliance-runtime` uses the pinned SDK to create a temporary sandbox with a unique name, `cpus=1`, `memory=512` MiB, `PullPolicy::IfMissing`, explicit `RegistryAuth::Anonymous` so host registry credentials are not loaded, networking disabled inside the guest, and no volume mounts, environment overrides, scripts, patches, or secrets. The temporary sandbox uses the default managed ext4 root disk. After the sandbox boots and becomes ready, it is stopped and captured with `Sandbox::snapshot_with` using the default disk-only (file) scope. The captured checkpoint is exported with `Checkpoint::save_with` and `SaveOpts::with_image()`. The temporary snapshot group and sandbox are removed whether export succeeds or fails.
+`export_image` in `ekiben-runtime` uses the pinned SDK to create a temporary sandbox with a unique name, `cpus=1`, `memory=512` MiB, `PullPolicy::IfMissing`, explicit `RegistryAuth::Anonymous` so host registry credentials are not loaded, networking disabled inside the guest, and no volume mounts, environment overrides, scripts, patches, or secrets. The temporary sandbox uses the default managed ext4 root disk. After the sandbox boots and becomes ready, it is stopped and captured with `Sandbox::snapshot_with` using the default disk-only (file) scope. The captured checkpoint is exported with `Checkpoint::save_with` and `SaveOpts::with_image()`. The temporary snapshot group and sandbox are removed whether export succeeds or fails.
 
 The archive contains no guest memory, process state, device checkpoint, host bind mounts, named/owned volumes, or saved sandbox configuration. Its `images/manifests/*.json` entry is generated from `CachedImageMetadata` without registry authentication provenance. The source lineage recorded in the snapshot descriptor is only the generated temporary sandbox name.
 
@@ -169,10 +169,10 @@ msb restore --name restored ./image.msb
 
 The archive is compatible with the pinned Microsandbox `0.8.7` runtime and archive schema `microsandbox.snapshot-archive/1` (current dialect; the legacy `0.7.8` compatibility target is not used). Restore requires a compatible Microsandbox runtime that understands the required archive extensions, a Linux x86_64 host with `/dev/kvm`, and an image whose OCI platform is `linux/amd64`. It restores the captured disk as a cold boot; there is no RAM or live-process continuation. Export only needs registry access when the image is not already present in the local cache.
 
-`appliance run --archive ARCHIVE -- COMMAND ARG...` performs the offline restore path using the bundled image cache in the archive and the content-addressed cache:
+`ekiben run --archive ARCHIVE -- COMMAND ARG...` performs the offline restore path using the bundled image cache in the archive and the content-addressed cache:
 
 ```bash
-appliance run --archive ./image.msb -- /bin/echo offline-ok
+ekiben run --archive ./image.msb -- /bin/echo offline-ok
 ```
 
 #### VM boot during export
@@ -189,7 +189,7 @@ With the pinned Microsandbox `0.8.7` SDK and runtime, VM boot is required during
 ### Remaining external dependencies
 
 - Linux x86_64 with hardware virtualization and `/dev/kvm` accessible read-write by the invoking user.
-- Network access to the OCI registry for the first pull of `alpine:latest` when running or exporting directly from an image. The pulled layers are cached under `<home>/cache` for later runs. `appliance run --archive` instead imports the archive's bundled OCI image cache and never pulls a missing image.
+- Network access to the OCI registry for the first pull of `alpine:latest` when running or exporting directly from an image. The pulled layers are cached under `<home>/cache` for later runs. `ekiben run --archive` instead imports the archive's bundled OCI image cache and never pulls a missing image.
 - Standard glibc/runtime libraries required by the dynamically linked `msb` artifact (`libc`, `libm`, `libdl`, `librt`, `libpthread`, `libgcc_s`) and `libkrunfw` (`libc`). No additional shared libraries such as a system `libkrunfw` are required.
 - An initial source download of the official Microsandbox `0.8.7` release bundle is needed if the vendor path is absent.
 
@@ -199,30 +199,30 @@ With the pinned Microsandbox `0.8.7` SDK and runtime, VM boot is required during
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo test -p appliance-runtime --test kvm_hardware -- --ignored
-cargo test -p appliance-runtime --test lifecycle_alpine -- --ignored --test-threads=1
-cargo test -p appliance-cli --test run -- --ignored --test-threads=1
-cargo test -p appliance-cli --test export -- --ignored --test-threads=1
-cargo test -p appliance-cli --test archive -- --ignored --test-threads=1
-cargo test -p appliance-cli --test workspace -- --ignored --test-threads=1
-cargo run -p appliance-runtime --example alpine_uname
+cargo test -p ekiben-runtime --test kvm_hardware -- --ignored
+cargo test -p ekiben-runtime --test lifecycle_alpine -- --ignored --test-threads=1
+cargo test -p ekiben-cli --test run -- --ignored --test-threads=1
+cargo test -p ekiben-cli --test export -- --ignored --test-threads=1
+cargo test -p ekiben-cli --test archive -- --ignored --test-threads=1
+cargo test -p ekiben-cli --test workspace -- --ignored --test-threads=1
+cargo run -p ekiben-runtime --example alpine_uname
 ```
 
-The non-ignored tests cover endpoint/runtime path resolution, private directory enforcement, embedded runtime provisioning and verification, incompatible runtime version rejection, runtime configuration validation, unique sandbox identifiers, export input validation and cleanup error combination, export CLI parsing, archive CLI parsing and input exclusivity, interactive flag parsing, guest and signal exit-code mapping, stdin reader behavior, existing KVM diagnostics, and the content-addressed offline cache. Cache tests cover XDG path resolution, cache hits, concurrent initialization importing once, interrupted imports never publishing complete metadata, changed archive contents using a new digest, missing snapshot artifacts triggering re-import, incompatible cached runtime versions failing explicitly, provisioning metadata versioning, and private directory/file permissions. The ignored hardware tests and the example require `/dev/kvm`; the Alpine lifecycle tests, interactive run tests, export test, archive test, and the example also require OCI registry access on the first run of an uncached image. The archive integration test exports `alpine:latest`, switches to completely fresh `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `HOME` locations, imports the archive, provisions the embedded Microsandbox runtime, executes a guest command with invalid proxy settings, then runs a second sandbox from the same archive to verify cache reuse and independent writable guest state. The export integration test was exercised on this host with `/dev/kvm`; an exported Alpine archive was also restored in a fresh Microsandbox home with an invalid proxy to verify offline restore. Workspace integration tests build declarative appliances with `[workspace]` read-only and read-write modes, confirm the runtime working directory is mounted as the guest workdir and changes persist only in read-write mode, and verify isolation from sibling host files and the absence of a default share.
+The non-ignored tests cover endpoint/runtime path resolution, private directory enforcement, embedded runtime provisioning and verification, incompatible runtime version rejection, runtime configuration validation, unique sandbox identifiers, export input validation and cleanup error combination, export CLI parsing, archive CLI parsing and input exclusivity, interactive flag parsing, guest and signal exit-code mapping, stdin reader behavior, existing KVM diagnostics, and the content-addressed offline cache. Cache tests cover XDG path resolution, cache hits, concurrent initialization importing once, interrupted imports never publishing complete metadata, changed archive contents using a new digest, missing snapshot artifacts triggering re-import, incompatible cached runtime versions failing explicitly, provisioning metadata versioning, and private directory/file permissions. The ignored hardware tests and the example require `/dev/kvm`; the Alpine lifecycle tests, interactive run tests, export test, archive test, and the example also require OCI registry access on the first run of an uncached image. The archive integration test exports `alpine:latest`, switches to completely fresh `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `HOME` locations, imports the archive, provisions the embedded Microsandbox runtime, executes a guest command with invalid proxy settings, then runs a second sandbox from the same archive to verify cache reuse and independent writable guest state. The export integration test was exercised on this host with `/dev/kvm`; an exported Alpine archive was also restored in a fresh Microsandbox home with an invalid proxy to verify offline restore. Workspace integration tests build declarative ekibens with `[workspace]` read-only and read-write modes, confirm the runtime working directory is mounted as the guest workdir and changes persist only in read-write mode, and verify isolation from sibling host files and the absence of a default share.
 
 ### Validating the archive test with networking disabled
 
-The export phase needs the `alpine:latest` image cache on its first run. Warm the default appliance store's cache once with networking available:
+The export phase needs the `alpine:latest` image cache on its first run. Warm the default ekiben store's cache once with networking available:
 
 ```bash
-cargo test -p appliance-cli --test archive -- --ignored --test-threads=1
+cargo test -p ekiben-cli --test archive -- --ignored --test-threads=1
 ```
 
 Then disable host networking for the test process and run the same test again. The export uses the warmed cache, while the import phase always points `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `HOME` at new temporary locations with no existing OCI cache, offline-image cache, or sandbox state. For example, using a network namespace with no interfaces while preserving the invoking user and its `HOME`:
 
 ```bash
 sudo unshare -n -- runuser -u "$USER" -- env HOME="$HOME" \
-  cargo test -p appliance-cli --test archive -- --ignored --test-threads=1
+  cargo test -p ekiben-cli --test archive -- --ignored --test-threads=1
 ```
 
 Use the same `HOME` and, if set, the same `XDG_DATA_HOME` as the warm run. Any equivalent isolation that disables outbound networking while preserving `/dev/kvm` access works as well. The test also passes unreachable proxy variables to the archive import/run process so any accidental registry request fails instead of silently pulling.
@@ -232,12 +232,12 @@ Use the same `HOME` and, if set, the same `XDG_DATA_HOME` as the warm run. Any e
 Run an interactive Alpine shell from a real terminal:
 
 ```bash
-cargo run -p appliance-cli -- run -it alpine:latest -- /bin/sh
+cargo run -p ekiben-cli -- run -it alpine:latest -- /bin/sh
 ```
 
 1. Confirm the shell prompt renders and type `echo hello`; verify local echo and command output work.
 2. Run `stty size`, resize the host terminal, run `stty size` again, and verify the reported rows and columns track the resize.
-3. Run `sleep 600`, press Ctrl+C, and verify the guest shell returns to a prompt without the host terminal or appliance exiting. Then run `exit 42` and verify the host command exits with status `42` and normal terminal echo/cursor behavior is restored.
+3. Run `sleep 600`, press Ctrl+C, and verify the guest shell returns to a prompt without the host terminal or ekiben exiting. Then run `exit 42` and verify the host command exits with status `42` and normal terminal echo/cursor behavior is restored.
 4. Start a full-screen TUI with `top` (BusyBox `top` is included in Alpine) or `vi /tmp/test`, exercise arrow keys and screen redraws while resizing the terminal, and quit back to the shell.
-5. Start the shell again, then from another terminal send `SIGTERM` to the `appliance` process. Verify the command exits with status `143`, the host terminal is restored, and no sandbox process remains running.
+5. Start the shell again, then from another terminal send `SIGTERM` to the `ekiben` process. Verify the command exits with status `143`, the host terminal is restored, and no sandbox process remains running.
 6. Trigger an error path with an invalid guest command under `-it`, then verify the host terminal is still restored to normal echo and line discipline.

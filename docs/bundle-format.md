@@ -1,6 +1,6 @@
-# Appliance bundle format
+# Ekiben bundle format
 
-The appliance bundle is a single file with four contiguous sections:
+The ekiben bundle is a single file with four contiguous sections:
 
 ```text
 +--------------------------+
@@ -31,7 +31,7 @@ padding: every field is serialized at the exact byte offset listed below.
 
 | Byte range | Size | Field |
 | --- | ---: | --- |
-| `0..8` | 8 | Magic bytes: `APPLBNDL` (`41 50 50 4c 42 4e 44 4c`) |
+| `0..8` | 8 | Magic bytes: `EKIBNDL\0` (`45 4b 49 42 4e 44 4c 00`) |
 | `8..12` | 4 | Format version (`1`) |
 | `12..20` | 8 | Executable prefix offset |
 | `20..28` | 8 | Executable prefix length |
@@ -55,7 +55,7 @@ Before returning or copying any payload section, a reader validates the
 footer and section geometry:
 
 - The file must contain at least a complete `156`-byte footer.
-- The magic bytes must match `APPLBNDL` and the version must be supported.
+- The magic bytes must match `EKIBNDL\0` and the version must be supported.
 - Each section length must be non-zero.
 - `offset + length` is computed with checked 64-bit arithmetic and must not
   overflow.

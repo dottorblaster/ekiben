@@ -4,10 +4,7 @@ use std::process::Command;
 
 fn temp_archive(name: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
-    path.push(format!(
-        "appliance-export-{}-{name}.msb",
-        std::process::id()
-    ));
+    path.push(format!("ekiben-export-{}-{name}.msb", std::process::id()));
     let _ = fs::remove_file(&path);
     path
 }
@@ -16,14 +13,14 @@ fn temp_archive(name: &str) -> PathBuf {
 #[ignore = "requires /dev/kvm and access to the alpine:latest OCI image"]
 fn exports_self_contained_alpine_archive() {
     let archive = temp_archive("alpine");
-    let output = Command::new(env!("CARGO_BIN_EXE_appliance"))
+    let output = Command::new(env!("CARGO_BIN_EXE_ekiben"))
         .args([
             "export",
             "alpine:latest",
             archive.to_str().expect("archive path is UTF-8"),
         ])
         .output()
-        .expect("failed to execute appliance");
+        .expect("failed to execute ekiben");
 
     assert!(
         output.status.success(),

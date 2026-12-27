@@ -11,7 +11,7 @@ fn temp_root(name: &str) -> PathBuf {
     let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
     let mut path = std::env::temp_dir();
     path.push(format!(
-        "appliance-build-test-{}-{name}-{sequence}",
+        "ekiben-build-test-{}-{name}-{sequence}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&path);
@@ -25,7 +25,7 @@ fn refuses_existing_output_without_force() {
     let output = root.join("existing");
     fs::write(&output, b"keep me").unwrap();
 
-    let result = Command::new(env!("CARGO_BIN_EXE_appliance"))
+    let result = Command::new(env!("CARGO_BIN_EXE_ekiben"))
         .args([
             "build",
             "--image",
@@ -36,7 +36,7 @@ fn refuses_existing_output_without_force() {
             output.to_str().unwrap(),
         ])
         .output()
-        .expect("failed to execute appliance build");
+        .expect("failed to execute ekiben build");
 
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("already exists"));
@@ -61,13 +61,13 @@ fn validates_build_inputs_before_exporting() {
         vec!["--image", IMAGE, "--entrypoint", "/bin/sh", "--cpus", "0"],
         vec!["--image", IMAGE, "--entrypoint", "/bin/sh", "--memory", "0"],
     ] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_appliance"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ekiben"));
         command
             .arg("build")
             .args(&args)
             .arg("--output")
             .arg(&output);
-        let result = command.output().expect("failed to execute appliance build");
+        let result = command.output().expect("failed to execute ekiben build");
         assert!(!result.status.success(), "args: {args:?}");
         assert!(!output.exists());
     }
@@ -81,7 +81,7 @@ fn builds_standalone_alpine_shell_and_runs_non_interactive_command() {
     let root = temp_root("e2e");
     let output_path = root.join("alpine-shell");
 
-    let build = Command::new(env!("CARGO_BIN_EXE_appliance"))
+    let build = Command::new(env!("CARGO_BIN_EXE_ekiben"))
         .args([
             "build",
             "--image",
@@ -98,7 +98,7 @@ fn builds_standalone_alpine_shell_and_runs_non_interactive_command() {
             output_path.to_str().unwrap(),
         ])
         .output()
-        .expect("failed to execute appliance build");
+        .expect("failed to execute ekiben build");
     assert!(
         build.status.success(),
         "build stderr: {}",
@@ -122,7 +122,7 @@ fn builds_standalone_alpine_shell_and_runs_non_interactive_command() {
         .env_remove("NO_PROXY")
         .env_remove("no_proxy")
         .output()
-        .expect("failed to execute built appliance");
+        .expect("failed to execute built ekiben");
     assert!(
         run.status.success(),
         "run stderr: {}",
@@ -136,10 +136,10 @@ fn builds_standalone_alpine_shell_and_runs_non_interactive_command() {
 #[test]
 fn validates_declarative_definition_before_exporting() {
     let root = temp_root("definition");
-    let manifest = root.join("Appliance.toml");
+    let manifest = root.join("Ekiben.toml");
     let output = root.join("out");
     let valid = r#"
-[appliance]
+[ekiben]
 name = "demo"
 version = "0.1.0"
 
@@ -164,17 +164,17 @@ memory_mib = 512
 
     for contents in invalid_manifests {
         fs::write(&manifest, contents).unwrap();
-        let result = Command::new(env!("CARGO_BIN_EXE_appliance"))
+        let result = Command::new(env!("CARGO_BIN_EXE_ekiben"))
             .args(["build", "-f", manifest.to_str().unwrap(), "--output"])
             .arg(&output)
             .output()
-            .expect("failed to execute appliance build");
+            .expect("failed to execute ekiben build");
         assert!(!result.status.success());
         assert!(!output.exists());
     }
 
     fs::write(&manifest, valid).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_appliance"))
+    let result = Command::new(env!("CARGO_BIN_EXE_ekiben"))
         .args([
             "build",
             "-f",
@@ -185,16 +185,16 @@ memory_mib = 512
             "0",
         ])
         .output()
-        .expect("failed to execute appliance build");
+        .expect("failed to execute ekiben build");
     assert!(!result.status.success());
     assert!(!output.exists());
 
     fs::write(&output, b"keep me").unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_appliance"))
+    let result = Command::new(env!("CARGO_BIN_EXE_ekiben"))
         .args(["build", "-f", manifest.to_str().unwrap(), "--output"])
         .arg(&output)
         .output()
-        .expect("failed to execute appliance build");
+        .expect("failed to execute ekiben build");
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("already exists"));
     assert_eq!(fs::read(&output).unwrap(), b"keep me");

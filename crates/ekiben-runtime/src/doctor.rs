@@ -74,7 +74,7 @@ impl fmt::Display for DoctorError {
             Self::UnsupportedPlatform { os, arch } => {
                 write!(
                     f,
-                    "unsupported platform {os}/{arch}; appliance requires linux/x86_64"
+                    "unsupported platform {os}/{arch}; ekiben requires linux/x86_64"
                 )
             }
             Self::MissingKvmDevice { path } => write!(
@@ -199,10 +199,7 @@ mod tests {
 
     fn unused_path(name: &str) -> PathBuf {
         let mut path = std::env::temp_dir();
-        path.push(format!(
-            "appliance-doctor-test-{}-{name}",
-            std::process::id()
-        ));
+        path.push(format!("ekiben-doctor-test-{}-{name}", std::process::id()));
         let _ = fs::remove_file(&path);
         path
     }

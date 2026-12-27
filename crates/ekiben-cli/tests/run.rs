@@ -3,36 +3,34 @@ use std::process::{Command, Output, Stdio};
 
 const IMAGE: &str = "alpine:latest";
 
-fn appliance(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_appliance"))
+fn ekiben(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ekiben"))
         .args(args)
         .output()
-        .expect("failed to execute appliance")
+        .expect("failed to execute ekiben")
 }
 
-fn appliance_with_stdin(args: &[&str], stdin: &[u8]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_appliance"))
+fn ekiben_with_stdin(args: &[&str], stdin: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ekiben"))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("failed to execute appliance");
+        .expect("failed to execute ekiben");
     child
         .stdin
         .take()
         .expect("stdin pipe was not created")
         .write_all(stdin)
         .expect("failed to write stdin");
-    child
-        .wait_with_output()
-        .expect("failed to wait for appliance")
+    child.wait_with_output().expect("failed to wait for ekiben")
 }
 
 #[test]
 #[ignore = "requires /dev/kvm and access to the alpine:latest OCI image"]
 fn forwards_arguments_without_shell_reinterpretation() {
-    let output = appliance(&[
+    let output = ekiben(&[
         "run",
         "--cpus",
         "1",
@@ -66,7 +64,7 @@ fn forwards_arguments_without_shell_reinterpretation() {
 #[test]
 #[ignore = "requires /dev/kvm and access to the alpine:latest OCI image"]
 fn propagates_non_zero_guest_exit_code() {
-    let output = appliance(&["run", IMAGE, "--", "/bin/sh", "-c", "exit 42"]);
+    let output = ekiben(&["run", IMAGE, "--", "/bin/sh", "-c", "exit 42"]);
 
     assert_eq!(output.status.code(), Some(42));
     assert!(output.stdout.is_empty());
@@ -75,7 +73,7 @@ fn propagates_non_zero_guest_exit_code() {
 #[test]
 #[ignore = "requires /dev/kvm and access to the alpine:latest OCI image"]
 fn forwards_stdout_and_stderr_separately() {
-    let output = appliance(&[
+    let output = ekiben(&[
         "run",
         IMAGE,
         "--",
@@ -95,7 +93,7 @@ fn forwards_stdout_and_stderr_separately() {
 
 #[test]
 fn runtime_diagnostics_go_to_stderr_not_stdout() {
-    let output = appliance(&["run", " ", "--", "/bin/echo", "hello"]);
+    let output = ekiben(&["run", " ", "--", "/bin/echo", "hello"]);
 
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
@@ -105,7 +103,7 @@ fn runtime_diagnostics_go_to_stderr_not_stdout() {
 #[test]
 #[ignore = "requires /dev/kvm and access to the alpine:latest OCI image"]
 fn forwards_stdin_and_propagates_exit_code_when_interactive() {
-    let output = appliance_with_stdin(
+    let output = ekiben_with_stdin(
         &[
             "run",
             "-i",
@@ -125,7 +123,7 @@ fn forwards_stdin_and_propagates_exit_code_when_interactive() {
 #[test]
 #[ignore = "requires /dev/kvm and access to the alpine:latest OCI image"]
 fn allocates_pty_when_tty_requested() {
-    let output = Command::new(env!("CARGO_BIN_EXE_appliance"))
+    let output = Command::new(env!("CARGO_BIN_EXE_ekiben"))
         .args([
             "run",
             "-t",
@@ -137,7 +135,7 @@ fn allocates_pty_when_tty_requested() {
         ])
         .stdin(Stdio::null())
         .output()
-        .expect("failed to execute appliance");
+        .expect("failed to execute ekiben");
 
     assert_eq!(output.status.code(), Some(9));
     assert!(

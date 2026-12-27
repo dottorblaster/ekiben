@@ -8,9 +8,9 @@ mod provisioning;
 mod runtime;
 mod workspace;
 
-pub use bundle::{ApplianceManifest, BuildConfig, BundledAppliance, build_appliance};
+pub use bundle::{BuildConfig, BundledEkiben, EkibenManifest, build_ekiben};
 pub use definition::{
-    ApplianceDefinition, ApplianceMetadata, BuildOverrides, ResourcesDefinition, SystemDefinition,
+    BuildOverrides, EkibenDefinition, EkibenMetadata, ResourcesDefinition, SystemDefinition,
     WorkloadDefinition, resolve_build_config,
 };
 pub use doctor::{

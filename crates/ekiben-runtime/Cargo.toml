@@ -1,12 +1,12 @@
 [package]
-name = "appliance-runtime"
-description = "microVM lifecycle management for appliance"
+name = "ekiben-runtime"
+description = "microVM lifecycle management for ekiben"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-appliance-bundle.workspace = true
+ekiben-bundle.workspace = true
 anyhow.workspace = true
 crossterm.workspace = true
 hex.workspace = true

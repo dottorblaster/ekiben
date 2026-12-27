@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
-use appliance_bundle::{BundleReader, BundleWriter, FOOTER_SIZE, MAGIC};
+use ekiben_bundle::{BundleReader, BundleWriter, FOOTER_SIZE, MAGIC};
 use serde::{Deserialize, Serialize};
 
 use crate::cache::Cache;
@@ -19,7 +19,7 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ApplianceManifest {
+pub struct EkibenManifest {
     pub schema: u32,
     pub image: String,
     pub entrypoint: String,
@@ -30,20 +30,20 @@ pub struct ApplianceManifest {
     pub workspace: Option<WorkspaceDefinition>,
 }
 
-impl ApplianceManifest {
+impl EkibenManifest {
     pub fn validate(&self) -> Result<()> {
         if self.schema != MANIFEST_SCHEMA {
             bail!(
-                "unsupported appliance manifest schema {} (expected {})",
+                "unsupported ekiben manifest schema {} (expected {})",
                 self.schema,
                 MANIFEST_SCHEMA
             );
         }
         if self.image.trim().is_empty() {
-            bail!("appliance image reference must not be empty");
+            bail!("ekiben image reference must not be empty");
         }
         if self.entrypoint.trim().is_empty() {
-            bail!("appliance entrypoint must not be empty");
+            bail!("ekiben entrypoint must not be empty");
         }
         if let Some(workspace) = &self.workspace {
             workspace.validate()?;
@@ -67,10 +67,10 @@ pub struct BuildConfig {
 impl BuildConfig {
     pub fn validate(&self) -> Result<()> {
         if self.image.trim().is_empty() {
-            bail!("appliance image reference must not be empty");
+            bail!("ekiben image reference must not be empty");
         }
         if self.entrypoint.trim().is_empty() {
-            bail!("appliance entrypoint must not be empty");
+            bail!("ekiben entrypoint must not be empty");
         }
         if let Some(workspace) = &self.workspace {
             workspace.validate()?;
@@ -79,15 +79,15 @@ impl BuildConfig {
     }
 }
 
-pub async fn build_appliance(config: BuildConfig) -> Result<()> {
+pub async fn build_ekiben(config: BuildConfig) -> Result<()> {
     let executable =
-        std::env::current_exe().context("failed to resolve the current appliance executable")?;
-    build_appliance_from_executable(&executable, config).await
+        std::env::current_exe().context("failed to resolve the current ekiben executable")?;
+    build_ekiben_from_executable(&executable, config).await
 }
 
-async fn build_appliance_from_executable(executable: &Path, config: BuildConfig) -> Result<()> {
+async fn build_ekiben_from_executable(executable: &Path, config: BuildConfig) -> Result<()> {
     config.validate()?;
-    let manifest = ApplianceManifest {
+    let manifest = EkibenManifest {
         schema: MANIFEST_SCHEMA,
         image: config.image.clone(),
         entrypoint: config.entrypoint,
@@ -108,19 +108,19 @@ async fn build_appliance_from_executable(executable: &Path, config: BuildConfig)
         .with_context(|| format!("failed to export guest image {}", manifest.image))?;
 
     let manifest_bytes =
-        serde_json::to_vec(&manifest).context("failed to serialize appliance manifest")?;
+        serde_json::to_vec(&manifest).context("failed to serialize ekiben manifest")?;
     let temp_output = temp_dir.path().join("output");
     assemble_bundle(executable, &archive_path, &manifest_bytes, &temp_output)?;
     publish_output(&temp_output, &config.output, config.force)?;
     Ok(())
 }
 
-pub struct BundledAppliance {
-    manifest: ApplianceManifest,
+pub struct BundledEkiben {
+    manifest: EkibenManifest,
     reader: BundleReader<File>,
 }
 
-impl BundledAppliance {
+impl BundledEkiben {
     pub fn open(path: &Path) -> Result<Option<Self>> {
         let mut file = File::open(path)
             .with_context(|| format!("failed to open executable {}", path.display()))?;
@@ -144,16 +144,16 @@ impl BundledAppliance {
             return Ok(None);
         }
 
-        let reader = BundleReader::open(file).context("invalid appliance bundle")?;
-        let manifest: ApplianceManifest = serde_json::from_value(reader.manifest().clone())
-            .context("invalid appliance bundle manifest")?;
+        let reader = BundleReader::open(file).context("invalid ekiben bundle")?;
+        let manifest: EkibenManifest = serde_json::from_value(reader.manifest().clone())
+            .context("invalid ekiben bundle manifest")?;
         manifest
             .validate()
-            .context("invalid appliance bundle manifest")?;
+            .context("invalid ekiben bundle manifest")?;
         Ok(Some(Self { manifest, reader }))
     }
 
-    pub fn manifest(&self) -> &ApplianceManifest {
+    pub fn manifest(&self) -> &EkibenManifest {
         &self.manifest
     }
 
@@ -231,7 +231,7 @@ fn output_parent(output: &Path) -> Result<&Path> {
 fn assemble_bundle(executable: &Path, image: &Path, manifest: &[u8], output: &Path) -> Result<()> {
     let executable_file = File::open(executable).with_context(|| {
         format!(
-            "failed to open current appliance executable {}",
+            "failed to open current ekiben executable {}",
             executable.display()
         )
     })?;
@@ -254,13 +254,11 @@ fn assemble_bundle(executable: &Path, image: &Path, manifest: &[u8], output: &Pa
     writer
         .write_manifest(manifest)
         .context("failed to write manifest section")?;
-    let buffer = writer
-        .finish()
-        .context("failed to finish appliance bundle")?;
+    let buffer = writer.finish().context("failed to finish ekiben bundle")?;
     let file = buffer
         .into_inner()
-        .map_err(|error| anyhow::anyhow!("failed to flush appliance bundle: {}", error.error()))?;
-    file.sync_all().context("failed to sync appliance bundle")?;
+        .map_err(|error| anyhow::anyhow!("failed to flush ekiben bundle: {}", error.error()))?;
+    file.sync_all().context("failed to sync ekiben bundle")?;
     drop(file);
     fs::set_permissions(output, fs::Permissions::from_mode(0o755))
         .with_context(|| format!("failed to make {} executable", output.display()))?;
@@ -269,9 +267,8 @@ fn assemble_bundle(executable: &Path, image: &Path, manifest: &[u8], output: &Pa
 
 fn publish_output(temp_output: &Path, output: &Path, force: bool) -> Result<()> {
     if force {
-        fs::rename(temp_output, output).with_context(|| {
-            format!("failed to publish appliance bundle to {}", output.display())
-        })?;
+        fs::rename(temp_output, output)
+            .with_context(|| format!("failed to publish ekiben bundle to {}", output.display()))?;
     } else {
         match fs::hard_link(temp_output, output) {
             Ok(()) => {}
@@ -283,7 +280,7 @@ fn publish_output(temp_output: &Path, output: &Path, force: bool) -> Result<()> 
             }
             Err(error) => {
                 return Err(error).with_context(|| {
-                    format!("failed to publish appliance bundle to {}", output.display())
+                    format!("failed to publish ekiben bundle to {}", output.display())
                 });
             }
         }
@@ -303,7 +300,7 @@ struct TempDir {
 impl TempDir {
     fn create(parent: &Path) -> Result<Self> {
         for _ in 0..16 {
-            let path = parent.join(format!(".appliance-build-{}", unique_suffix()));
+            let path = parent.join(format!(".ekiben-build-{}", unique_suffix()));
             match fs::DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => return Ok(Self { path }),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -346,13 +343,13 @@ fn unique_suffix() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use appliance_bundle::BundleReader;
+    use ekiben_bundle::BundleReader;
     use std::os::unix::fs::MetadataExt;
 
     fn temp_path(name: &str) -> PathBuf {
         let mut path = std::env::temp_dir();
         path.push(format!(
-            "appliance-bundle-build-test-{}-{name}-{}",
+            "ekiben-bundle-build-test-{}-{name}-{}",
             std::process::id(),
             unique_suffix()
         ));
@@ -362,7 +359,7 @@ mod tests {
 
     #[test]
     fn validates_manifest_fields() {
-        let valid = ApplianceManifest {
+        let valid = EkibenManifest {
             schema: MANIFEST_SCHEMA,
             image: "alpine:latest".into(),
             entrypoint: "/bin/sh".into(),
@@ -420,7 +417,7 @@ mod tests {
 
     #[test]
     fn deserializes_manifest_without_workspace() {
-        let manifest: ApplianceManifest = serde_json::from_value(serde_json::json!({
+        let manifest: EkibenManifest = serde_json::from_value(serde_json::json!({
             "schema": MANIFEST_SCHEMA,
             "image": "alpine:latest",
             "entrypoint": "/bin/sh",
@@ -437,12 +434,12 @@ mod tests {
     fn assembles_bundle_and_sets_permissions() {
         let root = temp_path("assemble");
         fs::create_dir_all(&root).unwrap();
-        let executable_path = root.join("appliance");
+        let executable_path = root.join("ekiben");
         let image_path = root.join("image.msb");
         let output_path = root.join("bundle");
         fs::write(&executable_path, b"native executable bytes").unwrap();
         fs::write(&image_path, b"guest image bytes").unwrap();
-        let manifest = ApplianceManifest {
+        let manifest = EkibenManifest {
             schema: MANIFEST_SCHEMA,
             image: "alpine:latest".into(),
             entrypoint: "/bin/sh".into(),
@@ -460,7 +457,7 @@ mod tests {
             0o755
         );
         let mut reader = BundleReader::open(File::open(&output_path).unwrap()).unwrap();
-        let parsed: ApplianceManifest = serde_json::from_value(reader.manifest().clone()).unwrap();
+        let parsed: EkibenManifest = serde_json::from_value(reader.manifest().clone()).unwrap();
         assert_eq!(parsed, manifest);
         let mut copied = Vec::new();
         reader.copy_executable(&mut copied).unwrap();
@@ -523,14 +520,14 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let plain = root.join("plain");
         fs::write(&plain, b"plain executable").unwrap();
-        assert!(BundledAppliance::open(&plain).unwrap().is_none());
+        assert!(BundledEkiben::open(&plain).unwrap().is_none());
 
-        let executable_path = root.join("appliance");
+        let executable_path = root.join("ekiben");
         let image_path = root.join("image.msb");
         let bundle_path = root.join("bundle");
         fs::write(&executable_path, b"native executable bytes").unwrap();
         fs::write(&image_path, b"guest image bytes").unwrap();
-        let manifest = ApplianceManifest {
+        let manifest = EkibenManifest {
             schema: MANIFEST_SCHEMA,
             image: "alpine:latest".into(),
             entrypoint: "/bin/sh".into(),
@@ -541,7 +538,7 @@ mod tests {
         };
         let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
         assemble_bundle(&executable_path, &image_path, &manifest_bytes, &bundle_path).unwrap();
-        let opened = BundledAppliance::open(&bundle_path).unwrap().unwrap();
+        let opened = BundledEkiben::open(&bundle_path).unwrap().unwrap();
         assert_eq!(opened.manifest(), &manifest);
 
         fs::remove_dir_all(&root).unwrap();

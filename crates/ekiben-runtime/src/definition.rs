@@ -10,8 +10,8 @@ use crate::workspace::WorkspaceDefinition;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ApplianceDefinition {
-    pub appliance: ApplianceMetadata,
+pub struct EkibenDefinition {
+    pub ekiben: EkibenMetadata,
     pub system: SystemDefinition,
     pub workload: WorkloadDefinition,
     pub resources: ResourcesDefinition,
@@ -21,7 +21,7 @@ pub struct ApplianceDefinition {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ApplianceMetadata {
+pub struct EkibenMetadata {
     pub name: String,
     pub version: String,
 }
@@ -56,31 +56,31 @@ pub struct BuildOverrides {
     pub force: bool,
 }
 
-impl ApplianceDefinition {
+impl EkibenDefinition {
     pub fn parse(input: &str) -> Result<Self> {
         let definition: Self =
-            toml::from_str(input).context("failed to parse appliance definition")?;
+            toml::from_str(input).context("failed to parse ekiben definition")?;
         definition.validate()?;
         Ok(definition)
     }
 
     pub fn from_path(path: &Path) -> Result<Self> {
         let contents = fs::read_to_string(path)
-            .with_context(|| format!("failed to read appliance definition {}", path.display()))?;
+            .with_context(|| format!("failed to read ekiben definition {}", path.display()))?;
         Self::parse(&contents)
-            .with_context(|| format!("invalid appliance definition {}", path.display()))
+            .with_context(|| format!("invalid ekiben definition {}", path.display()))
     }
 
     pub fn validate(&self) -> Result<()> {
-        validate_output_name(&self.appliance.name)?;
-        if self.appliance.version.trim().is_empty() {
-            bail!("appliance version must not be empty");
+        validate_output_name(&self.ekiben.name)?;
+        if self.ekiben.version.trim().is_empty() {
+            bail!("ekiben version must not be empty");
         }
         if self.system.image.trim().is_empty() {
-            bail!("appliance system image must not be empty");
+            bail!("ekiben system image must not be empty");
         }
         if self.workload.entrypoint.trim().is_empty() {
-            bail!("appliance workload entrypoint must not be empty");
+            bail!("ekiben workload entrypoint must not be empty");
         }
         validate_resources(self.resources.cpus, self.resources.memory_mib)?;
         if let Some(workspace) = &self.workspace {
@@ -90,7 +90,7 @@ impl ApplianceDefinition {
     }
 
     pub fn default_output(&self) -> PathBuf {
-        PathBuf::from(&self.appliance.name)
+        PathBuf::from(&self.ekiben.name)
     }
 
     pub fn resolve_build_config(&self, overrides: BuildOverrides) -> Result<BuildConfig> {
@@ -100,7 +100,7 @@ impl ApplianceDefinition {
 }
 
 pub fn resolve_build_config(
-    definition: Option<&ApplianceDefinition>,
+    definition: Option<&EkibenDefinition>,
     overrides: BuildOverrides,
 ) -> Result<BuildConfig> {
     let (image, entrypoint, output, cpus, memory_mib, workspace) = match definition {
@@ -144,23 +144,23 @@ const DEFAULT_MEMORY_MIB: u32 = 512;
 
 fn validate_output_name(name: &str) -> Result<()> {
     if name.trim().is_empty() {
-        bail!("appliance name must not be empty");
+        bail!("ekiben name must not be empty");
     }
     if name != name.trim() {
-        bail!("appliance name must not have leading or trailing whitespace");
+        bail!("ekiben name must not have leading or trailing whitespace");
     }
     if name.len() > 255 {
-        bail!("appliance name is too long");
+        bail!("ekiben name is too long");
     }
     let mut chars = name.chars();
     match chars.next() {
         Some(first) if first.is_ascii_alphanumeric() => {}
-        _ => bail!("appliance name must start with an ASCII letter or digit"),
+        _ => bail!("ekiben name must start with an ASCII letter or digit"),
     }
     if !chars
         .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.'))
     {
-        bail!("appliance name is not a valid output name: {name}");
+        bail!("ekiben name is not a valid output name: {name}");
     }
     Ok(())
 }
@@ -169,12 +169,12 @@ fn validate_output_name(name: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    const EXAMPLE: &str = include_str!("../../../examples/Appliance.toml");
-    const SECOND_EXAMPLE: &str = include_str!("../../../examples/alpine-uname/Appliance.toml");
+    const EXAMPLE: &str = include_str!("../../../examples/Ekiben.toml");
+    const SECOND_EXAMPLE: &str = include_str!("../../../examples/alpine-uname/Ekiben.toml");
 
     fn valid_definition() -> &'static str {
         r#"
-[appliance]
+[ekiben]
 name = "hello"
 version = "0.1.0"
 
@@ -192,16 +192,16 @@ memory_mib = 1024
 
     #[test]
     fn parses_examples() {
-        let first = ApplianceDefinition::parse(EXAMPLE).unwrap();
-        assert_eq!(first.appliance.name, "alpine-shell");
-        assert_eq!(first.appliance.version, "0.1.0");
+        let first = EkibenDefinition::parse(EXAMPLE).unwrap();
+        assert_eq!(first.ekiben.name, "alpine-shell");
+        assert_eq!(first.ekiben.version, "0.1.0");
         assert_eq!(first.system.image, "alpine:latest");
         assert_eq!(first.workload.entrypoint, "/bin/sh");
         assert_eq!(first.resources.cpus, 1);
         assert_eq!(first.resources.memory_mib, 512);
 
-        let second = ApplianceDefinition::parse(SECOND_EXAMPLE).unwrap();
-        assert_eq!(second.appliance.name, "alpine-uname");
+        let second = EkibenDefinition::parse(SECOND_EXAMPLE).unwrap();
+        assert_eq!(second.ekiben.name, "alpine-uname");
         assert_eq!(second.workload.entrypoint, "/bin/uname");
         assert_eq!(second.resources.cpus, 2);
         assert_eq!(second.resources.memory_mib, 256);
@@ -209,9 +209,9 @@ memory_mib = 1024
 
     #[test]
     fn parses_valid_definition() {
-        let definition = ApplianceDefinition::parse(valid_definition()).unwrap();
-        assert_eq!(definition.appliance.name, "hello");
-        assert_eq!(definition.appliance.version, "0.1.0");
+        let definition = EkibenDefinition::parse(valid_definition()).unwrap();
+        assert_eq!(definition.ekiben.name, "hello");
+        assert_eq!(definition.ekiben.version, "0.1.0");
         assert_eq!(definition.system.image, "alpine:latest");
         assert_eq!(definition.workload.entrypoint, "/bin/echo");
         assert_eq!(definition.resources.cpus, 2);
@@ -221,19 +221,19 @@ memory_mib = 1024
     #[test]
     fn rejects_unknown_fields() {
         let unknown_top_level = format!("{}\n[extra]\nvalue = 1\n", valid_definition());
-        assert!(ApplianceDefinition::parse(&unknown_top_level).is_err());
+        assert!(EkibenDefinition::parse(&unknown_top_level).is_err());
 
         let unknown_field = valid_definition().replace(
             "version = \"0.1.0\"",
             "version = \"0.1.0\"\nchannel = \"stable\"",
         );
-        assert!(ApplianceDefinition::parse(&unknown_field).is_err());
+        assert!(EkibenDefinition::parse(&unknown_field).is_err());
 
         let unknown_system_field = valid_definition().replace(
             "image = \"alpine:latest\"",
             "image = \"alpine:latest\"\narchitecture = \"x86_64\"",
         );
-        assert!(ApplianceDefinition::parse(&unknown_system_field).is_err());
+        assert!(EkibenDefinition::parse(&unknown_system_field).is_err());
     }
 
     #[test]
@@ -248,7 +248,7 @@ memory_mib = 1024
         ] {
             let invalid = valid_definition().replacen(field, "", 1);
             assert!(
-                ApplianceDefinition::parse(&invalid).is_err(),
+                EkibenDefinition::parse(&invalid).is_err(),
                 "missing field was accepted: {field}"
             );
         }
@@ -264,7 +264,7 @@ memory_mib = 1024
         ] {
             let invalid = valid_definition().replacen(field, value, 1);
             assert!(
-                ApplianceDefinition::parse(&invalid).is_err(),
+                EkibenDefinition::parse(&invalid).is_err(),
                 "empty value was accepted for: {field}"
             );
         }
@@ -273,9 +273,9 @@ memory_mib = 1024
     #[test]
     fn rejects_invalid_resources() {
         let zero_cpus = valid_definition().replace("cpus = 2", "cpus = 0");
-        assert!(ApplianceDefinition::parse(&zero_cpus).is_err());
+        assert!(EkibenDefinition::parse(&zero_cpus).is_err());
         let zero_memory = valid_definition().replace("memory_mib = 1024", "memory_mib = 0");
-        assert!(ApplianceDefinition::parse(&zero_memory).is_err());
+        assert!(EkibenDefinition::parse(&zero_memory).is_err());
     }
 
     #[test]
@@ -296,7 +296,7 @@ memory_mib = 1024
                 1,
             );
             assert!(
-                ApplianceDefinition::parse(&invalid).is_err(),
+                EkibenDefinition::parse(&invalid).is_err(),
                 "invalid output name was accepted: {name:?}"
             );
         }
@@ -304,7 +304,7 @@ memory_mib = 1024
 
     #[test]
     fn resolves_overrides_over_definition() {
-        let definition = ApplianceDefinition::parse(valid_definition()).unwrap();
+        let definition = EkibenDefinition::parse(valid_definition()).unwrap();
         let config = definition
             .resolve_build_config(BuildOverrides {
                 image: Some("busybox:latest".into()),
@@ -327,7 +327,7 @@ memory_mib = 1024
 
     #[test]
     fn uses_definition_values_without_overrides() {
-        let definition = ApplianceDefinition::parse(valid_definition()).unwrap();
+        let definition = EkibenDefinition::parse(valid_definition()).unwrap();
         let config = definition
             .resolve_build_config(BuildOverrides::default())
             .unwrap();
@@ -361,7 +361,7 @@ memory_mib = 1024
 
     #[test]
     fn validates_resolved_config() {
-        let definition = ApplianceDefinition::parse(valid_definition()).unwrap();
+        let definition = EkibenDefinition::parse(valid_definition()).unwrap();
         assert!(
             definition
                 .resolve_build_config(BuildOverrides {
@@ -389,7 +389,7 @@ memory_mib = 1024
             "{}\n[workspace]\nsource = \"cwd\"\ntarget = \"/workspace\"\nmode = \"ro\"\n",
             valid_definition()
         );
-        let definition = ApplianceDefinition::parse(&with_workspace).unwrap();
+        let definition = EkibenDefinition::parse(&with_workspace).unwrap();
         let workspace = definition.workspace.unwrap();
         assert_eq!(workspace.source, "cwd");
         assert_eq!(workspace.target, "/workspace");
@@ -411,7 +411,7 @@ memory_mib = 1024
             base.replace("mode = \"rw\"", "mode = \"rw\"\nextra = true"),
         ] {
             assert!(
-                ApplianceDefinition::parse(&invalid).is_err(),
+                EkibenDefinition::parse(&invalid).is_err(),
                 "accepted invalid workspace manifest:\n{invalid}"
             );
         }

@@ -1,5 +1,5 @@
 use anyhow::{Context as _, Result, bail};
-use appliance_runtime::{Runtime, RuntimeConfig};
+use ekiben_runtime::{Runtime, RuntimeConfig};
 
 #[tokio::main]
 async fn main() -> Result<()> {

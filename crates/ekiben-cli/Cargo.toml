@@ -1,16 +1,16 @@
 [package]
-name = "appliance-cli"
-description = "Command-line interface for self-contained microVM appliances"
+name = "ekiben-cli"
+description = "Command-line interface for self-contained microVM ekibens"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "appliance"
+name = "ekiben"
 path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-appliance-runtime.workspace = true
+ekiben-runtime.workspace = true
 tokio.workspace = true

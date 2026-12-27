@@ -118,10 +118,7 @@ mod tests {
 
     fn temp_path(name: &str) -> PathBuf {
         let mut path = std::env::temp_dir();
-        path.push(format!(
-            "appliance-export-test-{}-{name}",
-            std::process::id()
-        ));
+        path.push(format!("ekiben-export-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir_all(&path);
         path

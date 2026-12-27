@@ -21,7 +21,7 @@ fn manifest(mode: Option<&str>) -> String {
         format!("\n[workspace]\nsource = \"cwd\"\ntarget = \"/workspace\"\nmode = \"{mode}\"\n")
     });
     format!(
-        r#"[appliance]
+        r#"[ekiben]
 name = "workspace-test"
 version = "0.1.0"
 
@@ -40,17 +40,17 @@ memory_mib = 512
 
 fn build_bundle(root: &Path, build_cwd: &Path, mode: Option<&str>) -> PathBuf {
     fs::create_dir_all(build_cwd).unwrap();
-    let manifest_path = root.join("Appliance.toml");
+    let manifest_path = root.join("Ekiben.toml");
     fs::write(&manifest_path, manifest(mode)).unwrap();
-    let output = root.join("workspace-appliance");
-    let result = Command::new(env!("CARGO_BIN_EXE_appliance"))
+    let output = root.join("workspace-ekiben");
+    let result = Command::new(env!("CARGO_BIN_EXE_ekiben"))
         .args(["build", "-f"])
         .arg(&manifest_path)
         .arg("--output")
         .arg(&output)
         .current_dir(build_cwd)
         .output()
-        .expect("failed to execute appliance build");
+        .expect("failed to execute ekiben build");
     assert!(
         result.status.success(),
         "build stderr: {}",
@@ -74,7 +74,7 @@ fn run_bundle(binary: &Path, cwd: &Path, root: &Path, script: &str) -> Output {
         .env_remove("NO_PROXY")
         .env_remove("no_proxy")
         .output()
-        .expect("failed to execute built appliance")
+        .expect("failed to execute built ekiben")
 }
 
 #[test]
@@ -89,16 +89,16 @@ fn rejects_invalid_workspace_manifests_before_exporting() {
         "[workspace]\nsource = \"cwd\"\ntarget = \"/workspace\"\nmode = \"rw\"\nextra = true\n",
     ] {
         let root = temp_root("invalid");
-        let manifest_path = root.join("Appliance.toml");
+        let manifest_path = root.join("Ekiben.toml");
         fs::write(&manifest_path, format!("{}{section}", manifest(None))).unwrap();
         let output = root.join("out");
-        let result = Command::new(env!("CARGO_BIN_EXE_appliance"))
+        let result = Command::new(env!("CARGO_BIN_EXE_ekiben"))
             .args(["build", "-f"])
             .arg(&manifest_path)
             .arg("--output")
             .arg(&output)
             .output()
-            .expect("failed to execute appliance build");
+            .expect("failed to execute ekiben build");
         assert!(!result.status.success(), "accepted section:\n{section}");
         assert!(!output.exists());
         fs::remove_dir_all(&root).unwrap();
@@ -220,7 +220,7 @@ printf workspace-isolated"#,
         "workspace-isolated"
     );
 
-    let default_run = Command::new(env!("CARGO_BIN_EXE_appliance"))
+    let default_run = Command::new(env!("CARGO_BIN_EXE_ekiben"))
         .args([
             "run",
             IMAGE,
@@ -231,7 +231,7 @@ printf workspace-isolated"#,
         ])
         .current_dir(&work)
         .output()
-        .expect("failed to execute appliance run");
+        .expect("failed to execute ekiben run");
     assert!(
         default_run.status.success(),
         "stderr: {}",

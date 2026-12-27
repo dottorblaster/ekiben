@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result, bail};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-pub const MAGIC: [u8; 8] = *b"APPLBNDL";
+pub const MAGIC: [u8; 8] = *b"EKIBNDL\0";
 pub const FORMAT_VERSION: u32 = 1;
 pub const SHA256_SIZE: usize = 32;
 pub const FOOTER_SIZE: usize = 156;
