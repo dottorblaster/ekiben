@@ -1,7 +1,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use std::path::{Path, PathBuf};
+
 use anyhow::{Context as _, Result, bail};
+use microsandbox::sandbox::PullPolicy;
 use microsandbox::{Context as _, LocalContext, Sandbox as MicrosandboxSandbox};
 
 use crate::provisioning::{default_home, provision_embedded};
@@ -28,14 +31,28 @@ impl RuntimeConfig {
         if self.image.trim().is_empty() {
             bail!("runtime image reference must not be empty");
         }
-        if self.cpus == 0 {
-            bail!("runtime cpus must be greater than zero");
-        }
-        if self.memory_mib == 0 {
-            bail!("runtime memory_mib must be greater than zero");
-        }
-        Ok(())
+        validate_resources(self.cpus, self.memory_mib)
     }
+}
+
+fn validate_resources(cpus: u8, memory_mib: u32) -> Result<()> {
+    if cpus == 0 {
+        bail!("runtime cpus must be greater than zero");
+    }
+    if memory_mib == 0 {
+        bail!("runtime memory_mib must be greater than zero");
+    }
+    Ok(())
+}
+
+fn validate_archive(archive: &Path) -> Result<()> {
+    if archive.as_os_str().is_empty() {
+        bail!("runtime archive path must not be empty");
+    }
+    if archive.is_dir() {
+        bail!("runtime archive path is a directory: {}", archive.display());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,15 +71,40 @@ impl CommandOutput {
 pub struct Runtime {
     context: LocalContext,
     config: RuntimeConfig,
+    archive: Option<PathBuf>,
 }
 
 impl Runtime {
     pub async fn new(config: RuntimeConfig) -> Result<Self> {
         config.validate()?;
+        Self::with_archive(config, None).await
+    }
+
+    pub async fn from_archive(
+        archive: impl Into<PathBuf>,
+        cpus: u8,
+        memory_mib: u32,
+    ) -> Result<Self> {
+        let archive = archive.into();
+        validate_archive(&archive)?;
+        validate_resources(cpus, memory_mib)?;
+        let config = RuntimeConfig {
+            image: String::new(),
+            cpus,
+            memory_mib,
+        };
+        Self::with_archive(config, Some(archive)).await
+    }
+
+    async fn with_archive(config: RuntimeConfig, archive: Option<PathBuf>) -> Result<Self> {
         let home = default_home()?;
         let provisioned = provision_embedded(&home).await?;
         let context = provisioned.local_context()?;
-        Ok(Self { context, config })
+        Ok(Self {
+            context,
+            config,
+            archive,
+        })
     }
 
     pub fn config(&self) -> &RuntimeConfig {
@@ -71,16 +113,46 @@ impl Runtime {
 
     pub async fn create_sandbox(&self) -> Result<Sandbox> {
         let id = unique_sandbox_id();
-        let inner = self
-            .context
-            .sandboxes()
-            .builder(id.clone())
-            .image(self.config.image.as_str())
-            .cpus(self.config.cpus)
-            .memory(self.config.memory_mib)
-            .create()
-            .await
-            .with_context(|| format!("failed to create sandbox {id}"))?;
+        let inner = match &self.archive {
+            Some(archive) => {
+                let imported = self
+                    .context
+                    .checkpoints()
+                    .load(archive, None)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "failed to import archive into isolated runtime store: {}",
+                            archive.display()
+                        )
+                    })?;
+                self.context
+                    .sandboxes()
+                    .restore_ref(imported.reference())
+                    .name(id.clone())
+                    .cpus(self.config.cpus)
+                    .memory(self.config.memory_mib)
+                    .pull_policy(PullPolicy::Never)
+                    .restore()
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "failed to create sandbox {id} from archive {}",
+                            archive.display()
+                        )
+                    })?
+            }
+            None => self
+                .context
+                .sandboxes()
+                .builder(id.clone())
+                .image(self.config.image.as_str())
+                .cpus(self.config.cpus)
+                .memory(self.config.memory_mib)
+                .create()
+                .await
+                .with_context(|| format!("failed to create sandbox {id}"))?,
+        };
         Ok(Sandbox {
             id,
             inner: Some(inner),
@@ -214,6 +286,22 @@ mod tests {
                 .validate()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn validates_archive_inputs() {
+        assert!(validate_archive(Path::new("alpine.msb")).is_ok());
+        assert!(validate_archive(Path::new("")).is_err());
+        let directory = std::env::temp_dir().join(format!(
+            "appliance-runtime-test-{}-directory",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        assert!(validate_archive(&directory).is_err());
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert!(validate_resources(0, 512).is_err());
+        assert!(validate_resources(1, 0).is_err());
+        assert!(validate_resources(1, 512).is_ok());
     }
 
     #[test]

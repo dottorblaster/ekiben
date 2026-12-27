@@ -31,7 +31,15 @@ struct ExportArgs {
 
 #[derive(Debug, Args)]
 struct RunArgs {
-    image: String,
+    #[arg(required_unless_present = "archive", conflicts_with = "archive")]
+    image: Option<String>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        required_unless_present = "image",
+        conflicts_with = "image"
+    )]
+    archive: Option<PathBuf>,
     #[arg(short, long)]
     interactive: bool,
     #[arg(short, long)]
@@ -80,8 +88,17 @@ async fn export_command(args: ExportArgs) -> ExitCode {
 async fn run_command(args: RunArgs) -> ExitCode {
     let interactive = args.interactive || args.tty;
     let tty = args.tty;
-    let config = RuntimeConfig::new(args.image, args.cpus, args.memory);
-    let runtime = match Runtime::new(config).await {
+    let runtime = match (args.image, args.archive) {
+        (Some(image), None) => {
+            Runtime::new(RuntimeConfig::new(image, args.cpus, args.memory)).await
+        }
+        (None, Some(archive)) => Runtime::from_archive(archive, args.cpus, args.memory).await,
+        _ => {
+            eprintln!("error: exactly one of IMAGE or --archive must be provided");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runtime = match runtime {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("error: {error:#}");
@@ -320,7 +337,8 @@ mod tests {
         let Some(Command::Run(args)) = cli.command else {
             panic!("expected run command");
         };
-        assert_eq!(args.image, "alpine:latest");
+        assert_eq!(args.image.as_deref(), Some("alpine:latest"));
+        assert!(args.archive.is_none());
         assert_eq!(args.cpus, 1);
         assert_eq!(args.memory, 512);
         assert_eq!(
@@ -350,6 +368,54 @@ mod tests {
         assert_eq!(args.cpus, 2);
         assert_eq!(args.memory, 1024);
         assert_eq!(args.command, ["/bin/uname", "-a"]);
+    }
+
+    #[test]
+    fn parses_run_archive_input() {
+        let cli = Cli::try_parse_from([
+            "appliance",
+            "run",
+            "--archive",
+            "alpine.msb",
+            "--cpus",
+            "2",
+            "-it",
+            "--",
+            "/bin/echo",
+            "offline",
+        ])
+        .unwrap();
+        let Some(Command::Run(args)) = cli.command else {
+            panic!("expected run command");
+        };
+        assert!(args.image.is_none());
+        assert_eq!(args.archive, Some(PathBuf::from("alpine.msb")));
+        assert_eq!(args.cpus, 2);
+        assert_eq!(args.memory, 512);
+        assert!(args.interactive);
+        assert!(args.tty);
+        assert_eq!(args.command, ["/bin/echo", "offline"]);
+    }
+
+    #[test]
+    fn rejects_conflicting_or_missing_run_inputs() {
+        let conflict = Cli::try_parse_from([
+            "appliance",
+            "run",
+            "alpine:latest",
+            "--archive",
+            "alpine.msb",
+            "--",
+            "/bin/echo",
+        ])
+        .unwrap_err();
+        assert_eq!(conflict.kind(), clap::error::ErrorKind::ArgumentConflict);
+
+        let missing = Cli::try_parse_from(["appliance", "run", "--", "/bin/echo"]).unwrap_err();
+        assert_eq!(
+            missing.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
     }
 
     #[test]
