@@ -9,11 +9,9 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 fn temp_root(name: &str) -> PathBuf {
     let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    let mut path = std::env::temp_dir();
-    path.push(format!(
-        "ekiben-build-test-{}-{name}-{sequence}",
-        std::process::id()
-    ));
+    let home = std::env::var_os("HOME").expect("HOME must be set for build test");
+    let mut path = PathBuf::from(home);
+    path.push(format!(".ab{}-{name}-{sequence}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
     path
