@@ -10,7 +10,7 @@ use microsandbox::snapshot::SnapshotReference;
 use microsandbox::{Context as _, LocalContext, Sandbox as MicrosandboxSandbox};
 
 use crate::cache::{Cache, ImportedImage, RuntimeIdentity, TemporaryFile};
-use crate::definition::validate_output_name;
+use crate::config::{validate_output_name, validate_resources};
 use crate::provisioning::{default_home, provision_embedded};
 use crate::volume::{VolumeConfig, canonical_volume_target, native_volume_name, validate_volumes};
 use crate::workspace::{WorkspaceConfig, WorkspaceMode, canonical_workspace_target};
@@ -67,16 +67,6 @@ impl RuntimeConfig {
         }
         validate_resources(self.cpus, self.memory_mib)
     }
-}
-
-pub(crate) fn validate_resources(cpus: u8, memory_mib: u32) -> Result<()> {
-    if cpus == 0 {
-        bail!("runtime cpus must be greater than zero");
-    }
-    if memory_mib == 0 {
-        bail!("runtime memory_mib must be greater than zero");
-    }
-    Ok(())
 }
 
 fn validate_archive(archive: &Path) -> Result<()> {

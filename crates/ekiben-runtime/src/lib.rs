@@ -1,5 +1,6 @@
 mod bundle;
 mod cache;
+mod config;
 mod definition;
 mod doctor;
 mod export;
@@ -9,7 +10,8 @@ mod runtime;
 mod volume;
 mod workspace;
 
-pub use bundle::{BuildConfig, BundledEkiben, EkibenManifest, build_ekiben};
+pub use bundle::{BundledEkiben, EkibenManifest, build_ekiben};
+pub use config::BuildConfig;
 pub use definition::{
     BuildOverrides, EkibenDefinition, EkibenMetadata, ResourcesDefinition, SystemDefinition,
     WorkloadDefinition, resolve_build_config,

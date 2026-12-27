@@ -10,11 +10,11 @@ use ekiben_bundle::{BundleReader, BundleWriter, FOOTER_SIZE, MAGIC};
 use serde::{Deserialize, Serialize};
 
 use crate::cache::Cache;
-use crate::definition::validate_output_name;
+use crate::config::{BuildConfig, validate_appliance_settings};
 use crate::export::export_image;
-use crate::runtime::{Runtime, RuntimeConfig, validate_resources};
-use crate::volume::{VolumeDefinition, validate_volumes};
-use crate::workspace::{WorkspaceDefinition, canonical_workspace_target};
+use crate::runtime::{Runtime, RuntimeConfig};
+use crate::volume::VolumeDefinition;
+use crate::workspace::WorkspaceDefinition;
 
 const MANIFEST_SCHEMA: u32 = 1;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -51,73 +51,13 @@ impl EkibenManifest {
         if self.entrypoint.trim().is_empty() {
             bail!("ekiben entrypoint must not be empty");
         }
-        let workspace_target = match &self.workspace {
-            Some(workspace) => {
-                workspace.validate()?;
-                Some(canonical_workspace_target(&workspace.target)?)
-            }
-            None => None,
-        };
-        validate_volumes(
-            self.volumes
-                .iter()
-                .map(|volume| (volume.name.as_str(), volume.target.as_str())),
-            workspace_target.as_deref(),
-        )?;
-        if !self.volumes.is_empty() || self.appliance.is_some() {
-            let appliance = self
-                .appliance
-                .as_deref()
-                .context("ekiben manifest with volumes requires an appliance identity")?;
-            validate_output_name(appliance)?;
-        }
-        validate_resources(self.cpus, self.memory_mib)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BuildConfig {
-    pub appliance: Option<String>,
-    pub image: String,
-    pub entrypoint: String,
-    pub args: Vec<String>,
-    pub output: PathBuf,
-    pub cpus: u8,
-    pub memory_mib: u32,
-    pub workspace: Option<WorkspaceDefinition>,
-    pub volumes: Vec<VolumeDefinition>,
-    pub force: bool,
-}
-
-impl BuildConfig {
-    pub fn validate(&self) -> Result<()> {
-        if self.image.trim().is_empty() {
-            bail!("ekiben image reference must not be empty");
-        }
-        if self.entrypoint.trim().is_empty() {
-            bail!("ekiben entrypoint must not be empty");
-        }
-        let workspace_target = match &self.workspace {
-            Some(workspace) => {
-                workspace.validate()?;
-                Some(canonical_workspace_target(&workspace.target)?)
-            }
-            None => None,
-        };
-        validate_volumes(
-            self.volumes
-                .iter()
-                .map(|volume| (volume.name.as_str(), volume.target.as_str())),
-            workspace_target.as_deref(),
-        )?;
-        if !self.volumes.is_empty() || self.appliance.is_some() {
-            let appliance = self
-                .appliance
-                .as_deref()
-                .context("ekiben manifest with volumes requires an appliance identity")?;
-            validate_output_name(appliance)?;
-        }
-        validate_resources(self.cpus, self.memory_mib)
+        validate_appliance_settings(
+            self.cpus,
+            self.memory_mib,
+            self.appliance.as_deref(),
+            self.workspace.as_ref(),
+            &self.volumes,
+        )
     }
 }
 

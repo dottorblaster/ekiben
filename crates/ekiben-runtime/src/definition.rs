@@ -4,10 +4,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 
-use crate::bundle::BuildConfig;
-use crate::runtime::validate_resources;
-use crate::volume::{VolumeDefinition, validate_volumes};
-use crate::workspace::{WorkspaceDefinition, canonical_workspace_target};
+use crate::config::{BuildConfig, validate_appliance_settings, validate_output_name};
+use crate::volume::VolumeDefinition;
+use crate::workspace::WorkspaceDefinition;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,21 +84,13 @@ impl EkibenDefinition {
         if self.workload.entrypoint.trim().is_empty() {
             bail!("ekiben workload entrypoint must not be empty");
         }
-        validate_resources(self.resources.cpus, self.resources.memory_mib)?;
-        let workspace_target = match &self.workspace {
-            Some(workspace) => {
-                workspace.validate()?;
-                Some(canonical_workspace_target(&workspace.target)?)
-            }
-            None => None,
-        };
-        validate_volumes(
-            self.volumes
-                .iter()
-                .map(|volume| (volume.name.as_str(), volume.target.as_str())),
-            workspace_target.as_deref(),
-        )?;
-        Ok(())
+        validate_appliance_settings(
+            self.resources.cpus,
+            self.resources.memory_mib,
+            Some(&self.ekiben.name),
+            self.workspace.as_ref(),
+            &self.volumes,
+        )
     }
 
     pub fn default_output(&self) -> PathBuf {
@@ -161,29 +152,6 @@ pub fn resolve_build_config(
 
 const DEFAULT_CPUS: u8 = 1;
 const DEFAULT_MEMORY_MIB: u32 = 512;
-
-pub(crate) fn validate_output_name(name: &str) -> Result<()> {
-    if name.trim().is_empty() {
-        bail!("ekiben name must not be empty");
-    }
-    if name != name.trim() {
-        bail!("ekiben name must not have leading or trailing whitespace");
-    }
-    if name.len() > 255 {
-        bail!("ekiben name is too long");
-    }
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(first) if first.is_ascii_alphanumeric() => {}
-        _ => bail!("ekiben name must start with an ASCII letter or digit"),
-    }
-    if !chars
-        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.'))
-    {
-        bail!("ekiben name is not a valid output name: {name}");
-    }
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests {
