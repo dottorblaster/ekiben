@@ -42,3 +42,46 @@ For every task:
 - Report implementation decisions and unresolved issues.
 - Do not implement subsequent tasks.
 - Do not commit changes automatically.
+
+## Build-time provisioning
+
+Ekiben performs all application provisioning at build time.
+
+The resulting executable must contain a fully provisioned
+guest filesystem, including system dependencies, the
+installed harness and its configuration.
+
+The runtime must never:
+
+- Install application dependencies.
+- Execute provisioning scripts.
+- Download the harness.
+- Pull missing OCI images.
+- Require an external container builder.
+
+Runtime extraction and local snapshot import are allowed.
+
+Keep build-time definitions separate from EkibenManifest,
+which describes runtime execution only.
+
+System setup and harness installation must execute inside
+the temporary build microVM, never on the host.
+
+Never expose host workspaces, credentials, persistent
+volumes or inherited environment variables to build
+sandboxes implicitly.
+
+Keep Ekiben independent from specific Linux distributions,
+package managers and agent harnesses.
+
+Preserve compatibility with existing Ekiben.toml files
+and executable bundles.
+
+Inspect the pinned Microsandbox SDK source before using
+its APIs. Do not invent methods or assume behavior.
+
+Keep changes scoped to the requested task. Run formatting,
+clippy and relevant tests. Explicitly report any tests
+that could not run because KVM was unavailable.
+
+Do not commit changes automatically.
