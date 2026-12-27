@@ -607,7 +607,6 @@ mod tests {
     use std::os::unix::fs::MetadataExt;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
-    use std::time::Duration;
 
     fn temp_path(name: &str) -> PathBuf {
         let mut path = std::env::temp_dir();
@@ -761,13 +760,46 @@ mod tests {
         write_archive(&source, b"concurrent archive contents");
         let runtime = runtime_identity(&"b".repeat(64), "0.8.7");
         let calls = Arc::new(AtomicUsize::new(0));
-        let mut tasks = Vec::new();
-        for _ in 0..8 {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+
+        let cache_first = cache.clone();
+        let source_first = source.clone();
+        let runtime_first = runtime.clone();
+        let calls_first = calls.clone();
+        let artifact_first = artifact.clone();
+        let first = tokio::spawn(async move {
+            cache_first
+                .ensure_offline_image(
+                    &source_first,
+                    &runtime_first,
+                    |metadata| async move {
+                        Ok(valid_artifact(Path::new(&metadata.snapshot_reference)).await)
+                    },
+                    move |blob| async move {
+                        calls_first.fetch_add(1, Ordering::SeqCst);
+                        assert!(blob.is_file());
+                        entered_tx.send(()).expect("test still waiting for import");
+                        let _ = release_rx.await;
+                        tokio::fs::write(&artifact_first, b"snapshot").await?;
+                        Ok(ImportedImage {
+                            snapshot_id: "snap_concurrent".into(),
+                            snapshot_digest: "sha256:2".into(),
+                            snapshot_reference: artifact_first.to_string_lossy().into_owned(),
+                        })
+                    },
+                )
+                .await
+        });
+
+        entered_rx
+            .await
+            .expect("first task did not enter the import closure");
+        let mut tasks = vec![first];
+        for _ in 0..7 {
             let cache = cache.clone();
             let source = source.clone();
-            let artifact = artifact.clone();
             let runtime = runtime.clone();
-            let calls = calls.clone();
             tasks.push(tokio::spawn(async move {
                 cache
                     .ensure_offline_image(
@@ -776,25 +808,13 @@ mod tests {
                         |metadata| async move {
                             Ok(valid_artifact(Path::new(&metadata.snapshot_reference)).await)
                         },
-                        |blob| {
-                            let artifact = artifact.clone();
-                            let calls = calls.clone();
-                            async move {
-                                calls.fetch_add(1, Ordering::SeqCst);
-                                assert!(blob.is_file());
-                                tokio::time::sleep(Duration::from_millis(100)).await;
-                                tokio::fs::write(&artifact, b"snapshot").await?;
-                                Ok(ImportedImage {
-                                    snapshot_id: "snap_concurrent".into(),
-                                    snapshot_digest: "sha256:2".into(),
-                                    snapshot_reference: artifact.to_string_lossy().into_owned(),
-                                })
-                            }
-                        },
+                        |_| async move { panic!("cache hit must not import again") },
                     )
                     .await
             }));
         }
+        release_tx.send(()).expect("import task is gone");
+
         let mut created = 0;
         let mut reused = 0;
         for task in tasks {

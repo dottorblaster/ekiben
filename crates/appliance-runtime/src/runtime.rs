@@ -70,13 +70,37 @@ impl CommandOutput {
     }
 }
 
+struct ArchiveSource {
+    path: PathBuf,
+    _temporary: Option<TemporaryFile>,
+}
+
+impl ArchiveSource {
+    fn file(path: PathBuf) -> Self {
+        Self {
+            path,
+            _temporary: None,
+        }
+    }
+
+    fn temporary(path: PathBuf, temporary: TemporaryFile) -> Self {
+        Self {
+            path,
+            _temporary: Some(temporary),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 pub struct Runtime {
     context: LocalContext,
     config: RuntimeConfig,
-    archive: Option<PathBuf>,
+    archive: Option<ArchiveSource>,
     cache: Cache,
     runtime_identity: RuntimeIdentity,
-    temporary_archive: Option<TemporaryFile>,
 }
 
 impl Runtime {
@@ -101,9 +125,21 @@ impl Runtime {
         Self::with_archive(config, Some(archive)).await
     }
 
-    pub(crate) async fn with_archive(
+    async fn with_archive(config: RuntimeConfig, archive: Option<PathBuf>) -> Result<Self> {
+        Self::with_archive_source(config, archive.map(ArchiveSource::file)).await
+    }
+
+    pub(crate) async fn with_temporary_archive(
         config: RuntimeConfig,
-        archive: Option<PathBuf>,
+        path: PathBuf,
+        temporary: TemporaryFile,
+    ) -> Result<Self> {
+        Self::with_archive_source(config, Some(ArchiveSource::temporary(path, temporary))).await
+    }
+
+    async fn with_archive_source(
+        config: RuntimeConfig,
+        archive: Option<ArchiveSource>,
     ) -> Result<Self> {
         let home = default_home()?;
         let provisioned = provision_embedded(&home).await?;
@@ -122,12 +158,7 @@ impl Runtime {
             archive,
             cache,
             runtime_identity,
-            temporary_archive: None,
         })
-    }
-
-    pub(crate) fn set_temporary_archive(&mut self, temporary_archive: TemporaryFile) {
-        self.temporary_archive = Some(temporary_archive);
     }
 
     pub fn config(&self) -> &RuntimeConfig {
@@ -138,11 +169,12 @@ impl Runtime {
         let id = unique_sandbox_id();
         let inner = match &self.archive {
             Some(archive) => {
+                let archive_path = archive.path();
                 let context = &self.context;
                 let (metadata, _) = self
                     .cache
                     .ensure_offline_image(
-                        archive,
+                        archive_path,
                         &self.runtime_identity,
                         |metadata| {
                             let reference = metadata.snapshot_reference.clone();
@@ -195,7 +227,7 @@ impl Runtime {
                     .with_context(|| {
                         format!(
                             "failed to provision offline guest image from archive {}",
-                            archive.display()
+                            archive_path.display()
                         )
                     })?;
                 self.context
@@ -210,7 +242,7 @@ impl Runtime {
                     .with_context(|| {
                         format!(
                             "failed to create sandbox {id} from archive {}",
-                            archive.display()
+                            archive_path.display()
                         )
                     })?
             }

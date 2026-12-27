@@ -150,9 +150,7 @@ impl BundledAppliance {
             self.manifest.cpus,
             self.manifest.memory_mib,
         );
-        let mut runtime = Runtime::with_archive(config, Some(archive_path)).await?;
-        runtime.set_temporary_archive(temporary);
-        Ok(runtime)
+        Runtime::with_temporary_archive(config, archive_path, temporary).await
     }
 }
 
