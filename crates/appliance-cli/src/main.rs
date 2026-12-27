@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use appliance_runtime::{
-    BuildConfig, BundledAppliance, CommandOutput, DoctorReport, Runtime, RuntimeConfig, Sandbox,
-    build_appliance, export_image, run_doctor,
+    ApplianceDefinition, BuildConfig, BuildOverrides, BundledAppliance, CommandOutput,
+    DoctorReport, Runtime, RuntimeConfig, Sandbox, build_appliance, export_image,
+    resolve_build_config, run_doctor,
 };
 use clap::{Args, Parser, Subcommand};
 
@@ -27,18 +28,20 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct BuildArgs {
-    #[arg(long)]
-    image: String,
-    #[arg(long)]
-    entrypoint: String,
+    #[arg(short = 'f', long = "file", value_name = "PATH")]
+    file: Option<PathBuf>,
+    #[arg(long, required_unless_present = "file")]
+    image: Option<String>,
+    #[arg(long, required_unless_present = "file")]
+    entrypoint: Option<String>,
     #[arg(long = "arg", value_name = "ARG", allow_hyphen_values = true)]
     args: Vec<String>,
+    #[arg(long, required_unless_present = "file")]
+    output: Option<PathBuf>,
     #[arg(long)]
-    output: PathBuf,
-    #[arg(long, default_value_t = 1)]
-    cpus: u8,
-    #[arg(long, default_value_t = 512, value_name = "MIB")]
-    memory: u32,
+    cpus: Option<u8>,
+    #[arg(long, value_name = "MIB")]
+    memory: Option<u32>,
     #[arg(long)]
     force: bool,
 }
@@ -137,14 +140,12 @@ fn collect_executable_args() -> anyhow::Result<Vec<String>> {
 }
 
 async fn build_command(args: BuildArgs) -> ExitCode {
-    let config = BuildConfig {
-        image: args.image,
-        entrypoint: args.entrypoint,
-        args: args.args,
-        output: args.output,
-        cpus: args.cpus,
-        memory_mib: args.memory,
-        force: args.force,
+    let config = match resolve_build_args(&args) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            return ExitCode::FAILURE;
+        }
     };
     match build_appliance(config).await {
         Ok(()) => ExitCode::SUCCESS,
@@ -153,6 +154,25 @@ async fn build_command(args: BuildArgs) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn resolve_build_args(args: &BuildArgs) -> anyhow::Result<BuildConfig> {
+    let definition = match &args.file {
+        Some(path) => Some(ApplianceDefinition::from_path(path)?),
+        None => None,
+    };
+    resolve_build_config(
+        definition.as_ref(),
+        BuildOverrides {
+            image: args.image.clone(),
+            entrypoint: args.entrypoint.clone(),
+            args: args.args.clone(),
+            output: args.output.clone(),
+            cpus: args.cpus,
+            memory_mib: args.memory,
+            force: args.force,
+        },
+    )
 }
 
 fn doctor_command() -> ExitCode {
@@ -446,12 +466,13 @@ mod tests {
         let Some(Command::Build(args)) = cli.command else {
             panic!("expected build command");
         };
-        assert_eq!(args.image, "alpine:latest");
-        assert_eq!(args.entrypoint, "/bin/sh");
+        assert_eq!(args.file, None);
+        assert_eq!(args.image.as_deref(), Some("alpine:latest"));
+        assert_eq!(args.entrypoint.as_deref(), Some("/bin/sh"));
         assert_eq!(args.args, ["-c", "printf ok"]);
-        assert_eq!(args.output, PathBuf::from("shell"));
-        assert_eq!(args.cpus, 2);
-        assert_eq!(args.memory, 1024);
+        assert_eq!(args.output, Some(PathBuf::from("shell")));
+        assert_eq!(args.cpus, Some(2));
+        assert_eq!(args.memory, Some(1024));
         assert!(args.force);
     }
 
@@ -472,9 +493,58 @@ mod tests {
             panic!("expected build command");
         };
         assert!(args.args.is_empty());
-        assert_eq!(args.cpus, 1);
-        assert_eq!(args.memory, 512);
+        assert_eq!(args.cpus, None);
+        assert_eq!(args.memory, None);
         assert!(!args.force);
+    }
+
+    #[test]
+    fn parses_build_file_with_overrides() {
+        let cli = Cli::try_parse_from([
+            "appliance",
+            "build",
+            "-f",
+            "Appliance.toml",
+            "--image",
+            "busybox:latest",
+            "--entrypoint",
+            "/bin/sh",
+            "--arg",
+            "-c",
+            "--output",
+            "custom",
+            "--cpus",
+            "2",
+            "--memory",
+            "1024",
+            "--force",
+        ])
+        .unwrap();
+        let Some(Command::Build(args)) = cli.command else {
+            panic!("expected build command");
+        };
+        assert_eq!(args.file, Some(PathBuf::from("Appliance.toml")));
+        assert_eq!(args.image.as_deref(), Some("busybox:latest"));
+        assert_eq!(args.entrypoint.as_deref(), Some("/bin/sh"));
+        assert_eq!(args.args, ["-c"]);
+        assert_eq!(args.output, Some(PathBuf::from("custom")));
+        assert_eq!(args.cpus, Some(2));
+        assert_eq!(args.memory, Some(1024));
+        assert!(args.force);
+    }
+
+    #[test]
+    fn parses_build_file_without_cli_inputs() {
+        let cli = Cli::try_parse_from(["appliance", "build", "-f", "Appliance.toml"]).unwrap();
+        let Some(Command::Build(args)) = cli.command else {
+            panic!("expected build command");
+        };
+        assert_eq!(args.file, Some(PathBuf::from("Appliance.toml")));
+        assert_eq!(args.image, None);
+        assert_eq!(args.entrypoint, None);
+        assert_eq!(args.output, None);
+        assert_eq!(args.cpus, None);
+        assert_eq!(args.memory, None);
     }
 
     #[test]

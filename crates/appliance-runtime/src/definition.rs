@@ -1,0 +1,376 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, bail};
+use serde::Deserialize;
+
+use crate::bundle::BuildConfig;
+use crate::runtime::validate_resources;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplianceDefinition {
+    pub appliance: ApplianceMetadata,
+    pub system: SystemDefinition,
+    pub workload: WorkloadDefinition,
+    pub resources: ResourcesDefinition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplianceMetadata {
+    pub name: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SystemDefinition {
+    pub image: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkloadDefinition {
+    pub entrypoint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourcesDefinition {
+    pub cpus: u8,
+    pub memory_mib: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BuildOverrides {
+    pub image: Option<String>,
+    pub entrypoint: Option<String>,
+    pub args: Vec<String>,
+    pub output: Option<PathBuf>,
+    pub cpus: Option<u8>,
+    pub memory_mib: Option<u32>,
+    pub force: bool,
+}
+
+impl ApplianceDefinition {
+    pub fn parse(input: &str) -> Result<Self> {
+        let definition: Self =
+            toml::from_str(input).context("failed to parse appliance definition")?;
+        definition.validate()?;
+        Ok(definition)
+    }
+
+    pub fn from_path(path: &Path) -> Result<Self> {
+        let contents = fs::read_to_string(path)
+            .with_context(|| format!("failed to read appliance definition {}", path.display()))?;
+        Self::parse(&contents)
+            .with_context(|| format!("invalid appliance definition {}", path.display()))
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        validate_output_name(&self.appliance.name)?;
+        if self.appliance.version.trim().is_empty() {
+            bail!("appliance version must not be empty");
+        }
+        if self.system.image.trim().is_empty() {
+            bail!("appliance system image must not be empty");
+        }
+        if self.workload.entrypoint.trim().is_empty() {
+            bail!("appliance workload entrypoint must not be empty");
+        }
+        validate_resources(self.resources.cpus, self.resources.memory_mib)
+    }
+
+    pub fn default_output(&self) -> PathBuf {
+        PathBuf::from(&self.appliance.name)
+    }
+
+    pub fn resolve_build_config(&self, overrides: BuildOverrides) -> Result<BuildConfig> {
+        self.validate()?;
+        resolve_build_config(Some(self), overrides)
+    }
+}
+
+pub fn resolve_build_config(
+    definition: Option<&ApplianceDefinition>,
+    overrides: BuildOverrides,
+) -> Result<BuildConfig> {
+    let (image, entrypoint, output, cpus, memory_mib) = match definition {
+        Some(definition) => {
+            definition.validate()?;
+            (
+                definition.system.image.clone(),
+                definition.workload.entrypoint.clone(),
+                definition.default_output(),
+                definition.resources.cpus,
+                definition.resources.memory_mib,
+            )
+        }
+        None => (
+            String::new(),
+            String::new(),
+            PathBuf::new(),
+            DEFAULT_CPUS,
+            DEFAULT_MEMORY_MIB,
+        ),
+    };
+
+    let config = BuildConfig {
+        image: overrides.image.unwrap_or(image),
+        entrypoint: overrides.entrypoint.unwrap_or(entrypoint),
+        args: overrides.args,
+        output: overrides.output.unwrap_or(output),
+        cpus: overrides.cpus.unwrap_or(cpus),
+        memory_mib: overrides.memory_mib.unwrap_or(memory_mib),
+        force: overrides.force,
+    };
+    config.validate()?;
+    Ok(config)
+}
+
+const DEFAULT_CPUS: u8 = 1;
+const DEFAULT_MEMORY_MIB: u32 = 512;
+
+fn validate_output_name(name: &str) -> Result<()> {
+    if name.trim().is_empty() {
+        bail!("appliance name must not be empty");
+    }
+    if name != name.trim() {
+        bail!("appliance name must not have leading or trailing whitespace");
+    }
+    if name.len() > 255 {
+        bail!("appliance name is too long");
+    }
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphanumeric() => {}
+        _ => bail!("appliance name must start with an ASCII letter or digit"),
+    }
+    if !chars
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.'))
+    {
+        bail!("appliance name is not a valid output name: {name}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXAMPLE: &str = include_str!("../../../examples/Appliance.toml");
+    const SECOND_EXAMPLE: &str = include_str!("../../../examples/alpine-uname/Appliance.toml");
+
+    fn valid_definition() -> &'static str {
+        r#"
+[appliance]
+name = "hello"
+version = "0.1.0"
+
+[system]
+image = "alpine:latest"
+
+[workload]
+entrypoint = "/bin/echo"
+
+[resources]
+cpus = 2
+memory_mib = 1024
+"#
+    }
+
+    #[test]
+    fn parses_examples() {
+        let first = ApplianceDefinition::parse(EXAMPLE).unwrap();
+        assert_eq!(first.appliance.name, "alpine-shell");
+        assert_eq!(first.appliance.version, "0.1.0");
+        assert_eq!(first.system.image, "alpine:latest");
+        assert_eq!(first.workload.entrypoint, "/bin/sh");
+        assert_eq!(first.resources.cpus, 1);
+        assert_eq!(first.resources.memory_mib, 512);
+
+        let second = ApplianceDefinition::parse(SECOND_EXAMPLE).unwrap();
+        assert_eq!(second.appliance.name, "alpine-uname");
+        assert_eq!(second.workload.entrypoint, "/bin/uname");
+        assert_eq!(second.resources.cpus, 2);
+        assert_eq!(second.resources.memory_mib, 256);
+    }
+
+    #[test]
+    fn parses_valid_definition() {
+        let definition = ApplianceDefinition::parse(valid_definition()).unwrap();
+        assert_eq!(definition.appliance.name, "hello");
+        assert_eq!(definition.appliance.version, "0.1.0");
+        assert_eq!(definition.system.image, "alpine:latest");
+        assert_eq!(definition.workload.entrypoint, "/bin/echo");
+        assert_eq!(definition.resources.cpus, 2);
+        assert_eq!(definition.resources.memory_mib, 1024);
+    }
+
+    #[test]
+    fn rejects_unknown_fields() {
+        let unknown_top_level = format!("{}\n[extra]\nvalue = 1\n", valid_definition());
+        assert!(ApplianceDefinition::parse(&unknown_top_level).is_err());
+
+        let unknown_field = valid_definition().replace(
+            "version = \"0.1.0\"",
+            "version = \"0.1.0\"\nchannel = \"stable\"",
+        );
+        assert!(ApplianceDefinition::parse(&unknown_field).is_err());
+
+        let unknown_system_field = valid_definition().replace(
+            "image = \"alpine:latest\"",
+            "image = \"alpine:latest\"\narchitecture = \"x86_64\"",
+        );
+        assert!(ApplianceDefinition::parse(&unknown_system_field).is_err());
+    }
+
+    #[test]
+    fn rejects_missing_required_fields() {
+        for field in [
+            "name = \"hello\"",
+            "version = \"0.1.0\"",
+            "image = \"alpine:latest\"",
+            "entrypoint = \"/bin/echo\"",
+            "cpus = 2",
+            "memory_mib = 1024",
+        ] {
+            let invalid = valid_definition().replacen(field, "", 1);
+            assert!(
+                ApplianceDefinition::parse(&invalid).is_err(),
+                "missing field was accepted: {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_empty_required_values() {
+        for (field, value) in [
+            ("name = \"hello\"", "name = \"   \""),
+            ("version = \"0.1.0\"", "version = \"   \""),
+            ("image = \"alpine:latest\"", "image = \"   \""),
+            ("entrypoint = \"/bin/echo\"", "entrypoint = \"   \""),
+        ] {
+            let invalid = valid_definition().replacen(field, value, 1);
+            assert!(
+                ApplianceDefinition::parse(&invalid).is_err(),
+                "empty value was accepted for: {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_resources() {
+        let zero_cpus = valid_definition().replace("cpus = 2", "cpus = 0");
+        assert!(ApplianceDefinition::parse(&zero_cpus).is_err());
+        let zero_memory = valid_definition().replace("memory_mib = 1024", "memory_mib = 0");
+        assert!(ApplianceDefinition::parse(&zero_memory).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_output_names() {
+        for name in [
+            "",
+            " ",
+            "../escape",
+            "directory/name",
+            "back\\slash",
+            ".hidden",
+            "name with space",
+            "-option",
+        ] {
+            let invalid = valid_definition().replacen(
+                "name = \"hello\"",
+                &format!("name = \"{}\"", name.replace('\\', "\\\\")),
+                1,
+            );
+            assert!(
+                ApplianceDefinition::parse(&invalid).is_err(),
+                "invalid output name was accepted: {name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolves_overrides_over_definition() {
+        let definition = ApplianceDefinition::parse(valid_definition()).unwrap();
+        let config = definition
+            .resolve_build_config(BuildOverrides {
+                image: Some("busybox:latest".into()),
+                entrypoint: Some("/bin/sh".into()),
+                args: vec!["-c".into(), "true".into()],
+                output: Some(PathBuf::from("custom/output")),
+                cpus: Some(4),
+                memory_mib: Some(2048),
+                force: true,
+            })
+            .unwrap();
+        assert_eq!(config.image, "busybox:latest");
+        assert_eq!(config.entrypoint, "/bin/sh");
+        assert_eq!(config.args, ["-c", "true"]);
+        assert_eq!(config.output, PathBuf::from("custom/output"));
+        assert_eq!(config.cpus, 4);
+        assert_eq!(config.memory_mib, 2048);
+        assert!(config.force);
+    }
+
+    #[test]
+    fn uses_definition_values_without_overrides() {
+        let definition = ApplianceDefinition::parse(valid_definition()).unwrap();
+        let config = definition
+            .resolve_build_config(BuildOverrides::default())
+            .unwrap();
+        assert_eq!(config.image, "alpine:latest");
+        assert_eq!(config.entrypoint, "/bin/echo");
+        assert!(config.args.is_empty());
+        assert_eq!(config.output, PathBuf::from("hello"));
+        assert_eq!(config.cpus, 2);
+        assert_eq!(config.memory_mib, 1024);
+        assert!(!config.force);
+    }
+
+    #[test]
+    fn resolves_cli_only_config_with_defaults() {
+        let config = resolve_build_config(
+            None,
+            BuildOverrides {
+                image: Some("alpine:latest".into()),
+                entrypoint: Some("/bin/sh".into()),
+                output: Some(PathBuf::from("shell")),
+                ..BuildOverrides::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(config.image, "alpine:latest");
+        assert_eq!(config.entrypoint, "/bin/sh");
+        assert_eq!(config.output, PathBuf::from("shell"));
+        assert_eq!(config.cpus, 1);
+        assert_eq!(config.memory_mib, 512);
+    }
+
+    #[test]
+    fn validates_resolved_config() {
+        let definition = ApplianceDefinition::parse(valid_definition()).unwrap();
+        assert!(
+            definition
+                .resolve_build_config(BuildOverrides {
+                    cpus: Some(0),
+                    ..BuildOverrides::default()
+                })
+                .is_err()
+        );
+        assert!(
+            resolve_build_config(
+                None,
+                BuildOverrides {
+                    image: Some("alpine:latest".into()),
+                    entrypoint: Some(" ".into()),
+                    output: Some(PathBuf::from("shell")),
+                    ..BuildOverrides::default()
+                },
+            )
+            .is_err()
+        );
+    }
+}

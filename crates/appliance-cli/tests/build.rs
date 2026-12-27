@@ -132,3 +132,72 @@ fn builds_standalone_alpine_shell_and_runs_non_interactive_command() {
 
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn validates_declarative_definition_before_exporting() {
+    let root = temp_root("definition");
+    let manifest = root.join("Appliance.toml");
+    let output = root.join("out");
+    let valid = r#"
+[appliance]
+name = "demo"
+version = "0.1.0"
+
+[system]
+image = "alpine:latest"
+
+[workload]
+entrypoint = "/bin/sh"
+
+[resources]
+cpus = 1
+memory_mib = 512
+"#;
+
+    let invalid_manifests = [
+        valid.replace("version = \"0.1.0\"", "version = \"0.1.0\"\nextra = true"),
+        valid.replace("entrypoint = \"/bin/sh\"", "entrypoint = \"   \""),
+        valid.replace("cpus = 1", "cpus = 0"),
+        valid.replace("name = \"demo\"", "name = \"../bad\""),
+        valid.replace("name = \"demo\"", ""),
+    ];
+
+    for contents in invalid_manifests {
+        fs::write(&manifest, contents).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_appliance"))
+            .args(["build", "-f", manifest.to_str().unwrap(), "--output"])
+            .arg(&output)
+            .output()
+            .expect("failed to execute appliance build");
+        assert!(!result.status.success());
+        assert!(!output.exists());
+    }
+
+    fs::write(&manifest, valid).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_appliance"))
+        .args([
+            "build",
+            "-f",
+            manifest.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+            "--cpus",
+            "0",
+        ])
+        .output()
+        .expect("failed to execute appliance build");
+    assert!(!result.status.success());
+    assert!(!output.exists());
+
+    fs::write(&output, b"keep me").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_appliance"))
+        .args(["build", "-f", manifest.to_str().unwrap(), "--output"])
+        .arg(&output)
+        .output()
+        .expect("failed to execute appliance build");
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("already exists"));
+    assert_eq!(fs::read(&output).unwrap(), b"keep me");
+
+    fs::remove_dir_all(&root).unwrap();
+}

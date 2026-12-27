@@ -1,0 +1,13 @@
+[appliance]
+name = "alpine-shell"
+version = "0.1.0"
+
+[system]
+image = "alpine:latest"
+
+[workload]
+entrypoint = "/bin/sh"
+
+[resources]
+cpus = 1
+memory_mib = 512

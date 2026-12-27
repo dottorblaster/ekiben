@@ -1,0 +1,13 @@
+[appliance]
+name = "alpine-uname"
+version = "0.1.0"
+
+[system]
+image = "alpine:latest"
+
+[workload]
+entrypoint = "/bin/uname"
+
+[resources]
+cpus = 2
+memory_mib = 256

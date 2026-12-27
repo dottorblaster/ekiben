@@ -57,6 +57,18 @@ pub struct BuildConfig {
     pub force: bool,
 }
 
+impl BuildConfig {
+    pub fn validate(&self) -> Result<()> {
+        if self.image.trim().is_empty() {
+            bail!("appliance image reference must not be empty");
+        }
+        if self.entrypoint.trim().is_empty() {
+            bail!("appliance entrypoint must not be empty");
+        }
+        validate_resources(self.cpus, self.memory_mib)
+    }
+}
+
 pub async fn build_appliance(config: BuildConfig) -> Result<()> {
     let executable =
         std::env::current_exe().context("failed to resolve the current appliance executable")?;
@@ -64,6 +76,7 @@ pub async fn build_appliance(config: BuildConfig) -> Result<()> {
 }
 
 async fn build_appliance_from_executable(executable: &Path, config: BuildConfig) -> Result<()> {
+    config.validate()?;
     let manifest = ApplianceManifest {
         schema: MANIFEST_SCHEMA,
         image: config.image.clone(),
@@ -157,6 +170,9 @@ impl BundledAppliance {
 fn validate_output(output: &Path, force: bool) -> Result<()> {
     if output.as_os_str().is_empty() {
         bail!("build output path must not be empty");
+    }
+    if output.file_name().is_none() {
+        bail!("build output path must name a file: {}", output.display());
     }
     match fs::symlink_metadata(output) {
         Ok(metadata) => {
