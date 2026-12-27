@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 
+use crate::build_plan::BuildPlan;
 use crate::config::{BuildConfig, validate_appliance_settings, validate_output_name};
 use crate::volume::VolumeDefinition;
 use crate::workspace::WorkspaceDefinition;
@@ -127,7 +128,7 @@ pub fn resolve_build_config(
     definition: Option<&EkibenDefinition>,
     overrides: BuildOverrides,
 ) -> Result<BuildConfig> {
-    let (appliance, image, entrypoint, output, cpus, memory_mib, workspace, volumes) =
+    let (appliance, image, entrypoint, output, cpus, memory_mib, workspace, volumes, build_plan) =
         match definition {
             Some(definition) => {
                 definition.validate()?;
@@ -140,6 +141,13 @@ pub fn resolve_build_config(
                     definition.resources.memory_mib,
                     definition.workspace.clone(),
                     definition.volumes.clone(),
+                    BuildPlan {
+                        system_setup: definition.system.setup.clone(),
+                        harness_install: definition
+                            .harness
+                            .as_ref()
+                            .map(|harness| harness.install.clone()),
+                    },
                 )
             }
             None => (
@@ -151,6 +159,7 @@ pub fn resolve_build_config(
                 DEFAULT_MEMORY_MIB,
                 None,
                 Vec::new(),
+                BuildPlan::default(),
             ),
         };
 
@@ -164,6 +173,7 @@ pub fn resolve_build_config(
         memory_mib: overrides.memory_mib.unwrap_or(memory_mib),
         workspace,
         volumes,
+        build_plan,
         force: overrides.force,
     };
     config.validate()?;
@@ -184,6 +194,30 @@ mod tests {
     const OPENSUSE_APPLIANCE: &str =
         include_str!("../../../examples/opensuse-tumbleweed-dev/Appliance.toml");
     const PI_APPLIANCE: &str = include_str!("../../../examples/pi-coding-agent/Appliance.toml");
+    const COMBINED_PROVISIONING: &str = r#"[ekiben]
+name = "hello"
+version = "0.1.0"
+
+[system]
+image = "alpine:latest"
+setup = """
+#!/bin/sh
+apk add --no-cache curl
+"""
+
+[harness]
+install = """
+#!/bin/sh
+install-agent
+"""
+
+[workload]
+entrypoint = "/bin/echo"
+
+[resources]
+cpus = 2
+memory_mib = 1024
+"#;
 
     fn valid_definition() -> &'static str {
         r#"
@@ -364,6 +398,7 @@ memory_mib = 1024
         assert_eq!(config.output, PathBuf::from("custom/output"));
         assert_eq!(config.cpus, 4);
         assert_eq!(config.memory_mib, 2048);
+        assert!(config.build_plan.is_empty());
         assert!(config.force);
     }
 
@@ -379,6 +414,7 @@ memory_mib = 1024
         assert_eq!(config.output, PathBuf::from("hello"));
         assert_eq!(config.cpus, 2);
         assert_eq!(config.memory_mib, 1024);
+        assert!(config.build_plan.is_empty());
         assert!(!config.force);
     }
 
@@ -399,6 +435,55 @@ memory_mib = 1024
         assert_eq!(config.output, PathBuf::from("shell"));
         assert_eq!(config.cpus, 1);
         assert_eq!(config.memory_mib, 512);
+        assert!(config.build_plan.is_empty());
+    }
+
+    #[test]
+    fn resolves_combined_provisioning_into_build_plan() {
+        let definition = EkibenDefinition::parse(COMBINED_PROVISIONING).unwrap();
+        let config = definition
+            .resolve_build_config(BuildOverrides::default())
+            .unwrap();
+        assert_eq!(
+            config.build_plan.system_setup.as_deref(),
+            Some("#!/bin/sh\napk add --no-cache curl\n")
+        );
+        assert_eq!(
+            config.build_plan.harness_install.as_deref(),
+            Some("#!/bin/sh\ninstall-agent\n")
+        );
+        assert!(!config.build_plan.is_empty());
+    }
+
+    #[test]
+    fn cli_overrides_preserve_provisioning_plan() {
+        let definition = EkibenDefinition::parse(COMBINED_PROVISIONING).unwrap();
+        let config = definition
+            .resolve_build_config(BuildOverrides {
+                image: Some("busybox:latest".into()),
+                entrypoint: Some("/bin/sh".into()),
+                args: vec!["-c".into(), "true".into()],
+                output: Some(PathBuf::from("custom")),
+                cpus: Some(4),
+                memory_mib: Some(2048),
+                force: true,
+            })
+            .unwrap();
+        assert_eq!(config.image, "busybox:latest");
+        assert_eq!(config.entrypoint, "/bin/sh");
+        assert_eq!(config.args, ["-c", "true"]);
+        assert_eq!(config.output, PathBuf::from("custom"));
+        assert_eq!(config.cpus, 4);
+        assert_eq!(config.memory_mib, 2048);
+        assert!(config.force);
+        assert_eq!(
+            config.build_plan.system_setup.as_deref(),
+            Some("#!/bin/sh\napk add --no-cache curl\n")
+        );
+        assert_eq!(
+            config.build_plan.harness_install.as_deref(),
+            Some("#!/bin/sh\ninstall-agent\n")
+        );
     }
 
     #[test]
@@ -567,31 +652,7 @@ curl -fsSL https://example.com/install.sh | sh
 
     #[test]
     fn parses_combined_system_and_harness_provisioning() {
-        let input = r#"[ekiben]
-name = "hello"
-version = "0.1.0"
-
-[system]
-image = "alpine:latest"
-setup = """
-#!/bin/sh
-apk add --no-cache curl
-"""
-
-[harness]
-install = """
-#!/bin/sh
-install-agent
-"""
-
-[workload]
-entrypoint = "/bin/echo"
-
-[resources]
-cpus = 2
-memory_mib = 1024
-"#;
-        let definition = EkibenDefinition::parse(input).unwrap();
+        let definition = EkibenDefinition::parse(COMBINED_PROVISIONING).unwrap();
         assert_eq!(
             definition.system.setup.as_deref(),
             Some("#!/bin/sh\napk add --no-cache curl\n")

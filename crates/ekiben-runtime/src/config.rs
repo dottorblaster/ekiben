@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
 
+use crate::build_plan::BuildPlan;
 use crate::volume::{VolumeDefinition, validate_volumes};
 use crate::workspace::{WorkspaceDefinition, canonical_workspace_target};
 
@@ -16,6 +17,7 @@ pub struct BuildConfig {
     pub memory_mib: u32,
     pub workspace: Option<WorkspaceDefinition>,
     pub volumes: Vec<VolumeDefinition>,
+    pub build_plan: BuildPlan,
     pub force: bool,
 }
 

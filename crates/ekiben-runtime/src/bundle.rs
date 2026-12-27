@@ -67,19 +67,23 @@ pub async fn build_ekiben(config: BuildConfig) -> Result<()> {
     build_ekiben_from_executable(&executable, config).await
 }
 
-async fn build_ekiben_from_executable(executable: &Path, config: BuildConfig) -> Result<()> {
-    config.validate()?;
-    let manifest = EkibenManifest {
+fn manifest_from_build_config(config: &BuildConfig) -> EkibenManifest {
+    EkibenManifest {
         schema: MANIFEST_SCHEMA,
         image: config.image.clone(),
-        entrypoint: config.entrypoint,
-        args: config.args,
+        entrypoint: config.entrypoint.clone(),
+        args: config.args.clone(),
         cpus: config.cpus,
         memory_mib: config.memory_mib,
-        appliance: config.appliance,
-        workspace: config.workspace,
-        volumes: config.volumes,
-    };
+        appliance: config.appliance.clone(),
+        workspace: config.workspace.clone(),
+        volumes: config.volumes.clone(),
+    }
+}
+
+async fn build_ekiben_from_executable(executable: &Path, config: BuildConfig) -> Result<()> {
+    config.validate()?;
+    let manifest = manifest_from_build_config(&config);
     manifest.validate()?;
     validate_output(&config.output, config.force)?;
 
@@ -335,6 +339,7 @@ fn unique_suffix() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::BuildPlan;
     use ekiben_bundle::BundleReader;
     use std::os::unix::fs::MetadataExt;
 
@@ -347,6 +352,35 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&path);
         path
+    }
+
+    #[test]
+    fn manifest_excludes_build_plan_provisioning() {
+        let config = BuildConfig {
+            appliance: Some("demo".into()),
+            image: "alpine:latest".into(),
+            entrypoint: "/bin/sh".into(),
+            args: Vec::new(),
+            output: PathBuf::from("demo"),
+            cpus: 1,
+            memory_mib: 512,
+            workspace: None,
+            volumes: Vec::new(),
+            build_plan: BuildPlan {
+                system_setup: Some("#!/bin/sh\napk add --no-cache git\n".into()),
+                harness_install: Some("#!/bin/sh\ninstall-agent\n".into()),
+            },
+            force: false,
+        };
+        let manifest = manifest_from_build_config(&config);
+        let json = serde_json::to_value(&manifest).unwrap();
+        let text = json.to_string();
+        assert!(!text.contains("system_setup"));
+        assert!(!text.contains("harness_install"));
+        assert!(!text.contains("apk add --no-cache git"));
+        assert!(!text.contains("install-agent"));
+        let parsed: EkibenManifest = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed, manifest);
     }
 
     #[test]

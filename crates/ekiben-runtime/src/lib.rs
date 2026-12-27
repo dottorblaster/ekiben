@@ -1,3 +1,4 @@
+mod build_plan;
 mod bundle;
 mod cache;
 mod config;
@@ -10,6 +11,7 @@ mod runtime;
 mod volume;
 mod workspace;
 
+pub use build_plan::BuildPlan;
 pub use bundle::{BundledEkiben, EkibenManifest, build_ekiben};
 pub use config::BuildConfig;
 pub use definition::{
