@@ -1,5 +1,9 @@
 [workspace]
-members = ["crates/appliance-cli", "crates/appliance-runtime"]
+members = [
+    "crates/appliance-bundle",
+    "crates/appliance-cli",
+    "crates/appliance-runtime",
+]
 resolver = "3"
 
 [workspace.package]
