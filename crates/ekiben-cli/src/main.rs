@@ -244,33 +244,71 @@ async fn execute_command(
         return run_interactive(sandbox, program, command_args, tty).await;
     }
 
-    let execution = sandbox.exec(program, command_args).await;
-    let destroyed = sandbox.destroy().await;
+    run_noninteractive(sandbox, program, command_args).await
+}
 
-    let output = match execution {
-        Ok(output) => output,
+async fn run_noninteractive(
+    sandbox: Sandbox,
+    program: String,
+    command_args: Vec<String>,
+) -> ExitCode {
+    let mut signals = match TerminationSignals::new() {
+        Ok(signals) => signals,
         Err(error) => {
-            eprintln!("error: {error:#}");
-            if let Err(destroy_error) = destroyed {
+            eprintln!("error: failed to install termination signal handlers: {error}");
+            if let Err(destroy_error) = sandbox.destroy().await {
                 eprintln!("error: {destroy_error:#}");
             }
             return ExitCode::FAILURE;
         }
     };
 
-    let mut exit_code = guest_exit_code(output.exit_code);
-    if let Err(error) = forward_output(&output) {
-        eprintln!("error: {error}");
-        exit_code = ExitCode::FAILURE;
-    }
-    if let Err(error) = destroyed {
-        eprintln!("error: {error:#}");
-        if exit_code == ExitCode::SUCCESS {
-            exit_code = ExitCode::FAILURE;
-        }
+    enum Outcome {
+        Finished(anyhow::Result<CommandOutput>),
+        Signal(i32),
     }
 
-    exit_code
+    let outcome = tokio::select! {
+        result = sandbox.exec(program, command_args) => Outcome::Finished(result),
+        signal = signals.recv() => Outcome::Signal(signal),
+    };
+
+    match outcome {
+        Outcome::Finished(execution) => {
+            let destroyed = sandbox.destroy().await;
+            let output = match execution {
+                Ok(output) => output,
+                Err(error) => {
+                    eprintln!("error: {error:#}");
+                    if let Err(destroy_error) = destroyed {
+                        eprintln!("error: {destroy_error:#}");
+                    }
+                    return ExitCode::FAILURE;
+                }
+            };
+
+            let mut exit_code = guest_exit_code(output.exit_code);
+            if let Err(error) = forward_output(&output) {
+                eprintln!("error: {error}");
+                exit_code = ExitCode::FAILURE;
+            }
+            if let Err(error) = destroyed {
+                eprintln!("error: {error:#}");
+                if exit_code == ExitCode::SUCCESS {
+                    exit_code = ExitCode::FAILURE;
+                }
+            }
+            exit_code
+        }
+        Outcome::Signal(signal) => {
+            let destroyed = sandbox.destroy().await;
+            if let Err(error) = destroyed {
+                eprintln!("error: {error:#}");
+                return ExitCode::FAILURE;
+            }
+            termination_exit_code(signal)
+        }
+    }
 }
 
 async fn run_interactive(

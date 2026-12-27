@@ -12,7 +12,7 @@ Initial support targets Linux x86_64 with KVM. MicroVM lifecycle management is p
 
 `ekiben run --archive ARCHIVE -- COMMAND ARG...` is mutually exclusive with `IMAGE`. It imports the self-contained `.msb` archive into the private runtime store, creates a fresh disposable sandbox by restoring the captured filesystem disk, and executes the command inside it. Restoration pins `PullPolicy::Never`, so the archive's bundled OCI image cache is used and a missing image fails explicitly instead of being pulled from a registry. This path provisions the embedded Microsandbox runtime, works from a fresh runtime store with no existing OCI cache, and runs without host network access. Imported offline images and provisioning metadata are cached by SHA-256 digest, so repeated launches reuse the previously imported immutable snapshot while each execution still receives independent writable guest state.
 
-`-i/--interactive` forwards host stdin and streams guest output instead of buffering it. `-t/--tty` allocates a guest pseudo-terminal through the Microsandbox exec PTY facilities; on a host terminal this enables raw mode, terminal resize propagation, and guest-side Ctrl+C handling, and both interactive flags use a scope guard to restore the terminal on exit or error. Host termination signals clean up the sandbox before exiting. Without `-i` or `-t`, the buffered non-interactive execution path is unchanged. Use `-it` for a full interactive terminal session.
+`-i/--interactive` forwards host stdin and streams guest output instead of buffering it. `-t/--tty` allocates a guest pseudo-terminal through the Microsandbox exec PTY facilities; on a host terminal this enables raw mode, terminal resize propagation, and guest-side Ctrl+C handling, and both interactive flags use a scope guard to restore the terminal on exit or error. Host termination signals clean up the sandbox before exiting. The non-interactive execution path installs the same termination signal handlers, destroys the sandbox before exiting with `128 + signal`, and preserves the buffered behavior for normal command completion. Use `-it` for a full interactive terminal session.
 
 `ekiben export IMAGE OUTPUT` writes a self-contained Microsandbox `.msb` snapshot archive for the image to `OUTPUT`. The export creates a fresh temporary sandbox from the image alone, stops it, captures a disk-only file snapshot, and saves it with `SaveOpts::with_image()`, the SDK equivalent of `msb snapshot export --with-image`. No guest RAM, host credentials, host mounts, secrets, environment overrides, or existing sandbox state are captured. The temporary sandbox and snapshot group are removed after export, and the resulting archive restores without contacting an OCI registry.
 
@@ -203,6 +203,10 @@ With the pinned Microsandbox `0.8.7` SDK and runtime, VM boot is required during
 - Standard glibc/runtime libraries required by the dynamically linked `msb` artifact (`libc`, `libm`, `libdl`, `librt`, `libpthread`, `libgcc_s`) and `libkrunfw` (`libc`). No additional shared libraries such as a system `libkrunfw` are required.
 - An initial source download of the official Microsandbox `0.8.7` release bundle is needed if the vendor path is absent.
 
+### Validation and benchmark
+
+KVM-dependent end-to-end validation is kept separate from ordinary unit tests in `crates/ekiben-cli/tests/e2e_validation.rs` and is run with `--ignored`. The lightweight benchmark harness is `scripts/benchmark.py`. See `docs/validation.md` for the clean-workstation procedure and `docs/benchmark-results.md` for the recorded measurements from this workstation.
+
 ### Tests
 
 ```bash
@@ -216,6 +220,7 @@ cargo test -p ekiben-cli --test export -- --ignored --test-threads=1
 cargo test -p ekiben-cli --test archive -- --ignored --test-threads=1
 cargo test -p ekiben-cli --test workspace -- --ignored --test-threads=1
 cargo test -p ekiben-cli --test volumes -- --ignored --test-threads=1
+cargo test -p ekiben-cli --test e2e_validation --locked -- --ignored --test-threads=1
 cargo run -p ekiben-runtime --example alpine_uname
 ```
 
