@@ -13,8 +13,8 @@ mod workspace;
 pub use bundle::{BundledEkiben, EkibenManifest, build_ekiben};
 pub use config::BuildConfig;
 pub use definition::{
-    BuildOverrides, EkibenDefinition, EkibenMetadata, ResourcesDefinition, SystemDefinition,
-    WorkloadDefinition, resolve_build_config,
+    BuildOverrides, EkibenDefinition, EkibenMetadata, HarnessDefinition, ResourcesDefinition,
+    SystemDefinition, WorkloadDefinition, resolve_build_config,
 };
 pub use doctor::{
     DEFAULT_KVM_PATH, DoctorError, DoctorReport, HostPlatform, KvmInfo, check_kvm, run_doctor,

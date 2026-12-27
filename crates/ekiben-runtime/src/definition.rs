@@ -19,6 +19,8 @@ pub struct EkibenDefinition {
     pub workspace: Option<WorkspaceDefinition>,
     #[serde(default)]
     pub volumes: Vec<VolumeDefinition>,
+    #[serde(default)]
+    pub harness: Option<HarnessDefinition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -32,6 +34,14 @@ pub struct EkibenMetadata {
 #[serde(deny_unknown_fields)]
 pub struct SystemDefinition {
     pub image: String,
+    #[serde(default)]
+    pub setup: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessDefinition {
+    pub install: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -80,6 +90,16 @@ impl EkibenDefinition {
         }
         if self.system.image.trim().is_empty() {
             bail!("ekiben system image must not be empty");
+        }
+        if let Some(setup) = &self.system.setup
+            && setup.trim().is_empty()
+        {
+            bail!("ekiben system setup must not be empty");
+        }
+        if let Some(harness) = &self.harness
+            && harness.install.trim().is_empty()
+        {
+            bail!("ekiben harness install must not be empty");
         }
         if self.workload.entrypoint.trim().is_empty() {
             bail!("ekiben workload entrypoint must not be empty");
@@ -497,5 +517,131 @@ memory_mib = 1024
                 "accepted invalid workspace manifest:\n{invalid}"
             );
         }
+    }
+
+    #[test]
+    fn existing_definitions_have_no_provisioning() {
+        let definition = EkibenDefinition::parse(valid_definition()).unwrap();
+        assert!(definition.system.setup.is_none());
+        assert!(definition.harness.is_none());
+    }
+
+    #[test]
+    fn parses_system_setup_with_multiline_string() {
+        let input = valid_definition().replace(
+            "image = \"alpine:latest\"",
+            r#"image = "alpine:latest"
+setup = """
+#!/bin/sh
+apk add --no-cache git
+""""#,
+        );
+        let definition = EkibenDefinition::parse(&input).unwrap();
+        assert_eq!(
+            definition.system.setup.as_deref(),
+            Some("#!/bin/sh\napk add --no-cache git\n")
+        );
+        assert!(definition.harness.is_none());
+    }
+
+    #[test]
+    fn parses_harness_install_with_multiline_string() {
+        let input = format!(
+            "{}\n{}",
+            valid_definition(),
+            r#"[harness]
+install = """
+#!/bin/sh
+curl -fsSL https://example.com/install.sh | sh
+"""
+"#
+        );
+        let definition = EkibenDefinition::parse(&input).unwrap();
+        assert!(definition.system.setup.is_none());
+        let harness = definition.harness.unwrap();
+        assert_eq!(
+            harness.install,
+            "#!/bin/sh\ncurl -fsSL https://example.com/install.sh | sh\n"
+        );
+    }
+
+    #[test]
+    fn parses_combined_system_and_harness_provisioning() {
+        let input = r#"[ekiben]
+name = "hello"
+version = "0.1.0"
+
+[system]
+image = "alpine:latest"
+setup = """
+#!/bin/sh
+apk add --no-cache curl
+"""
+
+[harness]
+install = """
+#!/bin/sh
+install-agent
+"""
+
+[workload]
+entrypoint = "/bin/echo"
+
+[resources]
+cpus = 2
+memory_mib = 1024
+"#;
+        let definition = EkibenDefinition::parse(input).unwrap();
+        assert_eq!(
+            definition.system.setup.as_deref(),
+            Some("#!/bin/sh\napk add --no-cache curl\n")
+        );
+        assert_eq!(
+            definition.harness.as_ref().map(|h| h.install.as_str()),
+            Some("#!/bin/sh\ninstall-agent\n")
+        );
+    }
+
+    #[test]
+    fn rejects_empty_provisioning_scripts() {
+        for script in ["", "   ", " \\t\\n "] {
+            let setup = format!(
+                "{}\\nsetup = {}\\n",
+                valid_definition(),
+                toml::Value::String(script.to_string())
+            );
+            assert!(
+                EkibenDefinition::parse(&setup).is_err(),
+                "empty setup was accepted: {script:?}"
+            );
+
+            let install = format!(
+                "{}\\n[harness]\\ninstall = {}\\n",
+                valid_definition(),
+                toml::Value::String(script.to_string())
+            );
+            assert!(
+                EkibenDefinition::parse(&install).is_err(),
+                "empty install was accepted: {script:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_provisioning_definitions() {
+        let missing_install = format!("{}\n[harness]\n", valid_definition());
+        assert!(EkibenDefinition::parse(&missing_install).is_err());
+
+        let unknown_harness_field = format!(
+            "{}\n[harness]\ninstall = \"install-agent\"\nversion = \"1\"\n",
+            valid_definition()
+        );
+        assert!(EkibenDefinition::parse(&unknown_harness_field).is_err());
+
+        let unknown_system_field = valid_definition().replace(
+            "image = \"alpine:latest\"",
+            "image = \"alpine:latest\"\nsetup_file = \"setup.sh\"",
+        );
+        assert!(EkibenDefinition::parse(&unknown_system_field).is_err());
     }
 }
