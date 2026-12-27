@@ -1,3 +1,4 @@
+mod bundle;
 mod cache;
 mod doctor;
 mod export;
@@ -5,6 +6,7 @@ mod interactive;
 mod provisioning;
 mod runtime;
 
+pub use bundle::{ApplianceManifest, BuildConfig, BundledAppliance, build_appliance};
 pub use doctor::{
     DEFAULT_KVM_PATH, DoctorError, DoctorReport, HostPlatform, KvmInfo, check_kvm, run_doctor,
 };

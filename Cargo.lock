@@ -211,6 +211,7 @@ name = "appliance-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "appliance-bundle",
  "crossterm",
  "hex",
  "kvm-ioctls",

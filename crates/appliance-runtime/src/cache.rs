@@ -76,6 +76,22 @@ struct FileLock {
     file: File,
 }
 
+pub(crate) struct TemporaryFile {
+    path: PathBuf,
+}
+
+impl TemporaryFile {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TemporaryFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 impl Drop for FileLock {
     fn drop(&mut self) {
         unsafe {
@@ -95,6 +111,34 @@ impl Cache {
     pub(crate) fn open_at(root: impl Into<PathBuf>) -> Result<Self> {
         let root = ensure_private_dir(&root.into())?;
         Ok(Self { root })
+    }
+
+    pub(crate) fn create_temporary_file(&self, label: &str) -> Result<(TemporaryFile, File)> {
+        let root = ensure_private_dir(&self.root)?;
+        loop {
+            let path = root.join(format!(".{label}-{}.tmp", unique_suffix()));
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+            {
+                Ok(file) => {
+                    let temporary = TemporaryFile { path };
+                    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o600))
+                        .with_context(|| {
+                            format!("failed to secure {}", temporary.path().display())
+                        })?;
+                    return Ok((temporary, file));
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!("failed to create temporary file {}", path.display())
+                    });
+                }
+            }
+        }
     }
 
     pub(crate) async fn ensure_provisioning_metadata(

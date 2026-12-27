@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use appliance_runtime::{
-    CommandOutput, DoctorReport, Runtime, RuntimeConfig, Sandbox, export_image, run_doctor,
+    BuildConfig, BundledAppliance, CommandOutput, DoctorReport, Runtime, RuntimeConfig, Sandbox,
+    build_appliance, export_image, run_doctor,
 };
 use clap::{Args, Parser, Subcommand};
 
@@ -18,9 +19,28 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    Build(BuildArgs),
     Doctor,
     Export(ExportArgs),
     Run(RunArgs),
+}
+
+#[derive(Debug, Args)]
+struct BuildArgs {
+    #[arg(long)]
+    image: String,
+    #[arg(long)]
+    entrypoint: String,
+    #[arg(long = "arg", value_name = "ARG", allow_hyphen_values = true)]
+    args: Vec<String>,
+    #[arg(long)]
+    output: PathBuf,
+    #[arg(long, default_value_t = 1)]
+    cpus: u8,
+    #[arg(long, default_value_t = 512, value_name = "MIB")]
+    memory: u32,
+    #[arg(long)]
+    force: bool,
 }
 
 #[derive(Debug, Args)]
@@ -54,13 +74,84 @@ struct RunArgs {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    if let Some(exit_code) = bundled_main().await {
+        return exit_code;
+    }
+
     let cli = Cli::parse();
 
     match cli.command {
+        Some(Command::Build(args)) => build_command(args).await,
         Some(Command::Doctor) => doctor_command(),
         Some(Command::Export(args)) => export_command(args).await,
         Some(Command::Run(args)) => run_command(args).await,
         None => ExitCode::SUCCESS,
+    }
+}
+
+async fn bundled_main() -> Option<ExitCode> {
+    let executable = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("error: failed to resolve current executable: {error}");
+            return Some(ExitCode::FAILURE);
+        }
+    };
+    let bundled = match BundledAppliance::open(&executable) {
+        Ok(Some(bundled)) => bundled,
+        Ok(None) => return None,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            return Some(ExitCode::FAILURE);
+        }
+    };
+    let manifest = bundled.manifest().clone();
+    let extra_args = match collect_executable_args() {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            return Some(ExitCode::FAILURE);
+        }
+    };
+    let runtime = match bundled.into_runtime().await {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            return Some(ExitCode::FAILURE);
+        }
+    };
+    let mut command_args = manifest.args;
+    command_args.extend(extra_args);
+    Some(execute_command(runtime, manifest.entrypoint, command_args, false, false).await)
+}
+
+fn collect_executable_args() -> anyhow::Result<Vec<String>> {
+    let mut args = Vec::new();
+    for arg in std::env::args_os().skip(1) {
+        match arg.into_string() {
+            Ok(value) => args.push(value),
+            Err(_) => anyhow::bail!("guest arguments must be valid UTF-8"),
+        }
+    }
+    Ok(args)
+}
+
+async fn build_command(args: BuildArgs) -> ExitCode {
+    let config = BuildConfig {
+        image: args.image,
+        entrypoint: args.entrypoint,
+        args: args.args,
+        output: args.output,
+        cpus: args.cpus,
+        memory_mib: args.memory,
+        force: args.force,
+    };
+    match build_appliance(config).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -106,6 +197,22 @@ async fn run_command(args: RunArgs) -> ExitCode {
         }
     };
 
+    let mut command = args.command.into_iter();
+    let program = command
+        .next()
+        .expect("clap requires at least one command argument");
+    let command_args: Vec<String> = command.collect();
+
+    execute_command(runtime, program, command_args, interactive, tty).await
+}
+
+async fn execute_command(
+    runtime: Runtime,
+    program: String,
+    command_args: Vec<String>,
+    interactive: bool,
+    tty: bool,
+) -> ExitCode {
     let sandbox = match runtime.create_sandbox().await {
         Ok(sandbox) => sandbox,
         Err(error) => {
@@ -113,12 +220,6 @@ async fn run_command(args: RunArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-
-    let mut command = args.command.into_iter();
-    let program = command
-        .next()
-        .expect("clap requires at least one command argument");
-    let command_args: Vec<String> = command.collect();
 
     if interactive {
         return run_interactive(sandbox, program, command_args, tty).await;
@@ -318,6 +419,98 @@ mod tests {
             missing_image.kind(),
             clap::error::ErrorKind::MissingRequiredArgument
         );
+    }
+
+    #[test]
+    fn parses_build_options_and_repeated_args() {
+        let cli = Cli::try_parse_from([
+            "appliance",
+            "build",
+            "--image",
+            "alpine:latest",
+            "--entrypoint",
+            "/bin/sh",
+            "--arg",
+            "-c",
+            "--arg",
+            "printf ok",
+            "--output",
+            "shell",
+            "--cpus",
+            "2",
+            "--memory",
+            "1024",
+            "--force",
+        ])
+        .unwrap();
+        let Some(Command::Build(args)) = cli.command else {
+            panic!("expected build command");
+        };
+        assert_eq!(args.image, "alpine:latest");
+        assert_eq!(args.entrypoint, "/bin/sh");
+        assert_eq!(args.args, ["-c", "printf ok"]);
+        assert_eq!(args.output, PathBuf::from("shell"));
+        assert_eq!(args.cpus, 2);
+        assert_eq!(args.memory, 1024);
+        assert!(args.force);
+    }
+
+    #[test]
+    fn parses_build_defaults() {
+        let cli = Cli::try_parse_from([
+            "appliance",
+            "build",
+            "--image",
+            "alpine:latest",
+            "--entrypoint",
+            "/bin/sh",
+            "--output",
+            "shell",
+        ])
+        .unwrap();
+        let Some(Command::Build(args)) = cli.command else {
+            panic!("expected build command");
+        };
+        assert!(args.args.is_empty());
+        assert_eq!(args.cpus, 1);
+        assert_eq!(args.memory, 512);
+        assert!(!args.force);
+    }
+
+    #[test]
+    fn requires_build_inputs_and_output() {
+        for missing in [
+            &[
+                "appliance",
+                "build",
+                "--entrypoint",
+                "/bin/sh",
+                "--output",
+                "shell",
+            ][..],
+            &[
+                "appliance",
+                "build",
+                "--image",
+                "alpine:latest",
+                "--output",
+                "shell",
+            ][..],
+            &[
+                "appliance",
+                "build",
+                "--image",
+                "alpine:latest",
+                "--entrypoint",
+                "/bin/sh",
+            ][..],
+        ] {
+            let error = Cli::try_parse_from(missing).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument
+            );
+        }
     }
 
     #[test]

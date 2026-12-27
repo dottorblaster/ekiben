@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+appliance-bundle.workspace = true
 anyhow.workspace = true
 crossterm.workspace = true
 hex.workspace = true

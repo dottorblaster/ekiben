@@ -8,7 +8,7 @@ use microsandbox::sandbox::PullPolicy;
 use microsandbox::snapshot::SnapshotReference;
 use microsandbox::{Context as _, LocalContext, Sandbox as MicrosandboxSandbox};
 
-use crate::cache::{Cache, ImportedImage, RuntimeIdentity};
+use crate::cache::{Cache, ImportedImage, RuntimeIdentity, TemporaryFile};
 use crate::provisioning::{default_home, provision_embedded};
 
 static NEXT_SANDBOX_ID: AtomicU64 = AtomicU64::new(0);
@@ -37,7 +37,7 @@ impl RuntimeConfig {
     }
 }
 
-fn validate_resources(cpus: u8, memory_mib: u32) -> Result<()> {
+pub(crate) fn validate_resources(cpus: u8, memory_mib: u32) -> Result<()> {
     if cpus == 0 {
         bail!("runtime cpus must be greater than zero");
     }
@@ -76,6 +76,7 @@ pub struct Runtime {
     archive: Option<PathBuf>,
     cache: Cache,
     runtime_identity: RuntimeIdentity,
+    temporary_archive: Option<TemporaryFile>,
 }
 
 impl Runtime {
@@ -100,7 +101,10 @@ impl Runtime {
         Self::with_archive(config, Some(archive)).await
     }
 
-    async fn with_archive(config: RuntimeConfig, archive: Option<PathBuf>) -> Result<Self> {
+    pub(crate) async fn with_archive(
+        config: RuntimeConfig,
+        archive: Option<PathBuf>,
+    ) -> Result<Self> {
         let home = default_home()?;
         let provisioned = provision_embedded(&home).await?;
         let runtime_identity = RuntimeIdentity {
@@ -118,7 +122,12 @@ impl Runtime {
             archive,
             cache,
             runtime_identity,
+            temporary_archive: None,
         })
+    }
+
+    pub(crate) fn set_temporary_archive(&mut self, temporary_archive: TemporaryFile) {
+        self.temporary_archive = Some(temporary_archive);
     }
 
     pub fn config(&self) -> &RuntimeConfig {
