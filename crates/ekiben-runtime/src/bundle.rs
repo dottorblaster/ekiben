@@ -9,10 +9,10 @@ use anyhow::{Context as _, Result, bail};
 use ekiben_bundle::{BundleReader, BundleWriter, FOOTER_SIZE, MAGIC};
 use serde::{Deserialize, Serialize};
 
+use crate::build::{BuildProgress, BuildStage};
 use crate::cache::Cache;
 use crate::config::{BuildConfig, validate_appliance_settings};
 use crate::export::{export_image_with_progress, export_with_plan};
-use crate::progress::{BuildProgress, BuildStage};
 use crate::runtime::{Runtime, RuntimeConfig};
 use crate::volume::VolumeDefinition;
 use crate::workspace::WorkspaceDefinition;

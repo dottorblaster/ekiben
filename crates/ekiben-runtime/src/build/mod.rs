@@ -3,9 +3,11 @@ use std::future::Future;
 use anyhow::{Context as _, Result, bail};
 
 use crate::build_plan::BuildPlan;
-use crate::progress::{BuildProgress, BuildStage};
 use crate::runtime::Sandbox;
 use crate::stream::stream_exec_output;
+
+mod progress;
+pub(crate) use self::progress::{BuildProgress, BuildStage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
