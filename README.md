@@ -41,6 +41,27 @@ target = "/var/lib/app"
 
 Volume names must start with an ASCII letter or digit and contain only ASCII letters, digits, dots, hyphens, and underscores. Each `target` must be an absolute, non-root guest path without `..`, and volume targets must be unique and must not collide with the workspace target. Volumes use Microsandbox's native named-volume support with ensure-exists semantics, so their backing state lives under the private Microsandbox home's volume store, separate from disposable per-sandbox root filesystems and from the immutable image caches. Native volume names are namespaced by the ekiben `name` (not its `version`), so replacing a volume-free guest or upgrading the same appliance to a new version preserves volume contents while unrelated appliance names remain isolated.
 
+Build-time provisioning can also embed local harness files with repeated `[[harness.files]]` entries:
+
+```toml
+[system]
+image = "alpine:latest"
+setup = "apk add --no-cache nodejs"
+
+[harness]
+install = "/opt/harness/install.sh"
+
+[[harness.files]]
+source = "harness/bin/tool"
+target = "/usr/local/bin/tool"
+
+[[harness.files]]
+source = "harness/data"
+target = "/opt/harness/data"
+```
+
+Relative `source` paths resolve against the directory containing the definition file. Regular files are copied individually and directories are copied recursively while skipping `.git`; symbolic links, special files, non-absolute targets, and target paths containing `..` are rejected. Copying uses Microsandbox guest filesystem operations rather than host mounts, preserves file permissions, and runs after system setup and before harness installation so the injected files are captured in the exported snapshot and require no host files at runtime. A harness may provide files, an installation script, or both, but not an empty definition.
+
 `ekiben-runtime` exposes a small lifecycle API for local microVM execution. `RuntimeConfig` specifies the OCI image reference, vCPU count, and memory size in MiB. `Runtime` provisions the embedded Microsandbox runtime and creates sandboxes with unique identifiers. `Runtime::from_archive` binds a runtime to an exported archive so sandbox creation imports it into the private runtime store, restores a fresh sandbox with `PullPolicy::Never`, and executes without registry access. `Sandbox` supports command execution, graceful shutdown, and destruction; dropped sandboxes clean up asynchronously.
 
 The lifecycle example is:

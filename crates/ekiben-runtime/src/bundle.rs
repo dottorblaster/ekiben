@@ -396,6 +396,7 @@ mod tests {
             volumes: Vec::new(),
             build_plan: BuildPlan {
                 system_setup: Some("#!/bin/sh\napk add --no-cache git\n".into()),
+                harness_files: Vec::new(),
                 harness_install: Some("#!/bin/sh\ninstall-agent\n".into()),
             },
             force: false,

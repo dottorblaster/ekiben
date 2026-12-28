@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 use crate::build_plan::BuildPlan;
 use crate::config::{BuildConfig, validate_appliance_settings, validate_output_name};
+use crate::harness::{canonical_harness_target, resolve_harness_file, validate_harness_source};
 use crate::volume::VolumeDefinition;
 use crate::workspace::WorkspaceDefinition;
 
@@ -22,6 +23,8 @@ pub struct EkibenDefinition {
     pub volumes: Vec<VolumeDefinition>,
     #[serde(default)]
     pub harness: Option<HarnessDefinition>,
+    #[serde(skip)]
+    definition_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -42,7 +45,42 @@ pub struct SystemDefinition {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessDefinition {
-    pub install: String,
+    #[serde(default)]
+    pub install: Option<String>,
+    #[serde(default)]
+    pub files: Vec<HarnessFileDefinition>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessFileDefinition {
+    pub source: String,
+    pub target: String,
+}
+
+impl HarnessDefinition {
+    pub fn validate(&self) -> Result<()> {
+        if let Some(install) = &self.install
+            && install.trim().is_empty()
+        {
+            bail!("ekiben harness install must not be empty");
+        }
+        if self.install.is_none() && self.files.is_empty() {
+            bail!("ekiben harness must define files or an installation script");
+        }
+        for file in &self.files {
+            file.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl HarnessFileDefinition {
+    pub fn validate(&self) -> Result<()> {
+        validate_harness_source(&self.source)?;
+        canonical_harness_target(&self.target)?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -80,8 +118,17 @@ impl EkibenDefinition {
     pub fn from_path(path: &Path) -> Result<Self> {
         let contents = fs::read_to_string(path)
             .with_context(|| format!("failed to read ekiben definition {}", path.display()))?;
-        Self::parse(&contents)
-            .with_context(|| format!("invalid ekiben definition {}", path.display()))
+        let mut definition = Self::parse(&contents)
+            .with_context(|| format!("invalid ekiben definition {}", path.display()))?;
+        let base_dir = definition_dir(path)?;
+        if let Some(harness) = &definition.harness {
+            for file in &harness.files {
+                resolve_harness_file(Some(&base_dir), &file.source, &file.target)
+                    .with_context(|| format!("invalid ekiben definition {}", path.display()))?;
+            }
+        }
+        definition.definition_dir = Some(base_dir);
+        Ok(definition)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -97,10 +144,8 @@ impl EkibenDefinition {
         {
             bail!("ekiben system setup must not be empty");
         }
-        if let Some(harness) = &self.harness
-            && harness.install.trim().is_empty()
-        {
-            bail!("ekiben harness install must not be empty");
+        if let Some(harness) = &self.harness {
+            harness.validate()?;
         }
         if self.workload.entrypoint.trim().is_empty() {
             bail!("ekiben workload entrypoint must not be empty");
@@ -132,6 +177,20 @@ pub fn resolve_build_config(
         match definition {
             Some(definition) => {
                 definition.validate()?;
+                let harness_files = match &definition.harness {
+                    Some(harness) => harness
+                        .files
+                        .iter()
+                        .map(|file| {
+                            resolve_harness_file(
+                                definition.definition_dir.as_deref(),
+                                &file.source,
+                                &file.target,
+                            )
+                        })
+                        .collect::<Result<Vec<_>>>()?,
+                    None => Vec::new(),
+                };
                 (
                     Some(definition.ekiben.name.clone()),
                     definition.system.image.clone(),
@@ -143,10 +202,11 @@ pub fn resolve_build_config(
                     definition.volumes.clone(),
                     BuildPlan {
                         system_setup: definition.system.setup.clone(),
+                        harness_files,
                         harness_install: definition
                             .harness
                             .as_ref()
-                            .map(|harness| harness.install.clone()),
+                            .and_then(|harness| harness.install.clone()),
                     },
                 )
             }
@@ -178,6 +238,19 @@ pub fn resolve_build_config(
     };
     config.validate()?;
     Ok(config)
+}
+
+fn definition_dir(path: &Path) -> Result<PathBuf> {
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    std::path::absolute(parent).with_context(|| {
+        format!(
+            "failed to resolve definition directory for {}",
+            path.display()
+        )
+    })
 }
 
 const DEFAULT_CPUS: u8 = 1;
@@ -645,8 +718,8 @@ curl -fsSL https://example.com/install.sh | sh
         assert!(definition.system.setup.is_none());
         let harness = definition.harness.unwrap();
         assert_eq!(
-            harness.install,
-            "#!/bin/sh\ncurl -fsSL https://example.com/install.sh | sh\n"
+            harness.install.as_deref(),
+            Some("#!/bin/sh\ncurl -fsSL https://example.com/install.sh | sh\n")
         );
     }
 
@@ -658,7 +731,10 @@ curl -fsSL https://example.com/install.sh | sh
             Some("#!/bin/sh\napk add --no-cache curl\n")
         );
         assert_eq!(
-            definition.harness.as_ref().map(|h| h.install.as_str()),
+            definition
+                .harness
+                .as_ref()
+                .and_then(|h| h.install.as_deref()),
             Some("#!/bin/sh\ninstall-agent\n")
         );
     }
@@ -704,5 +780,141 @@ curl -fsSL https://example.com/install.sh | sh
             "image = \"alpine:latest\"\nsetup_file = \"setup.sh\"",
         );
         assert!(EkibenDefinition::parse(&unknown_system_field).is_err());
+    }
+    #[test]
+    fn parses_repeated_harness_files() {
+        let input = format!(
+            "{}\n{}",
+            valid_definition(),
+            r#"[harness]
+install = "install-agent"
+
+[[harness.files]]
+source = "harness/bin/tool"
+target = "/usr/local/bin/tool"
+
+[[harness.files]]
+source = "harness/data"
+target = "/opt/harness/data/"
+"#
+        );
+        let definition = EkibenDefinition::parse(&input).unwrap();
+        let harness = definition.harness.unwrap();
+        assert_eq!(harness.install.as_deref(), Some("install-agent"));
+        assert_eq!(
+            harness.files,
+            vec![
+                HarnessFileDefinition {
+                    source: "harness/bin/tool".into(),
+                    target: "/usr/local/bin/tool".into(),
+                },
+                HarnessFileDefinition {
+                    source: "harness/data".into(),
+                    target: "/opt/harness/data/".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_harness_with_files_only() {
+        let input = format!(
+            "{}\n{}",
+            valid_definition(),
+            r#"[[harness.files]]
+source = "harness/tool"
+target = "/usr/local/bin/tool"
+"#
+        );
+        let definition = EkibenDefinition::parse(&input).unwrap();
+        let harness = definition.harness.unwrap();
+        assert!(harness.install.is_none());
+        assert_eq!(harness.files.len(), 1);
+    }
+
+    #[test]
+    fn rejects_empty_or_invalid_harness_definitions() {
+        for invalid in [
+            format!("{}\n[harness]\n", valid_definition()),
+            format!("{}\n[harness]\nfiles = []\n", valid_definition()),
+            format!(
+                "{}\n[[harness.files]]\nsource = \"\"\ntarget = \"/opt/x\"\n",
+                valid_definition()
+            ),
+            format!(
+                "{}\n[[harness.files]]\nsource = \"..\"\ntarget = \"/opt/x\"\n",
+                valid_definition()
+            ),
+            format!(
+                "{}\n[[harness.files]]\nsource = \"harness/x\"\ntarget = \"opt/x\"\n",
+                valid_definition()
+            ),
+            format!(
+                "{}\n[[harness.files]]\nsource = \"harness/x\"\ntarget = \"/opt/../x\"\n",
+                valid_definition()
+            ),
+            format!(
+                "{}\n[[harness.files]]\nsource = \"harness/x\"\ntarget = \"/\"\n",
+                valid_definition()
+            ),
+            format!(
+                "{}\n[[harness.files]]\n target = \"/opt/x\"\n",
+                valid_definition()
+            ),
+            format!(
+                "{}\n[[harness.files]]\nsource = \"harness/x\"\n",
+                valid_definition()
+            ),
+            format!(
+                "{}\n[[harness.files]]\nsource = \"harness/x\"\ntarget = \"/opt/x\"\nextra = true\n",
+                valid_definition()
+            ),
+        ] {
+            assert!(
+                EkibenDefinition::parse(&invalid).is_err(),
+                "accepted invalid harness definition:\n{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolves_relative_harness_sources_against_definition_directory() {
+        let root =
+            std::env::temp_dir().join(format!("ekiben-definition-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("harness").join("bin")).unwrap();
+        fs::write(root.join("harness").join("bin").join("tool"), b"tool").unwrap();
+        let manifest = root.join("Ekiben.toml");
+        fs::write(
+            &manifest,
+            format!(
+                "{}\n{}",
+                valid_definition(),
+                r#"[[harness.files]]
+source = "harness/bin/tool"
+target = "/usr/local/bin/tool"
+"#
+            ),
+        )
+        .unwrap();
+
+        let definition = EkibenDefinition::from_path(&manifest).unwrap();
+        let config = definition
+            .resolve_build_config(BuildOverrides::default())
+            .unwrap();
+        assert_eq!(config.build_plan.harness_files.len(), 1);
+        assert_eq!(
+            config.build_plan.harness_files[0].source,
+            root.join("harness").join("bin").join("tool")
+        );
+        assert_eq!(
+            config.build_plan.harness_files[0].target,
+            "/usr/local/bin/tool"
+        );
+
+        fs::remove_file(root.join("harness").join("bin").join("tool")).unwrap();
+        assert!(EkibenDefinition::from_path(&manifest).is_err());
+
+        fs::remove_dir_all(root).unwrap();
     }
 }

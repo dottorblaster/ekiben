@@ -6,6 +6,7 @@ use std::time::Duration;
 pub(crate) enum BuildStage {
     PreparingBaseImage,
     ProvisioningSystem,
+    InjectingHarnessFiles,
     InstallingHarness,
     CapturingFilesystem,
     PackagingExecutable,
@@ -16,6 +17,7 @@ impl BuildStage {
         match self {
             Self::PreparingBaseImage => "Preparing the base image",
             Self::ProvisioningSystem => "Provisioning the system",
+            Self::InjectingHarnessFiles => "Injecting harness files",
             Self::InstallingHarness => "Installing the harness",
             Self::CapturingFilesystem => "Capturing the filesystem",
             Self::PackagingExecutable => "Packaging the executable",
@@ -78,6 +80,7 @@ mod tests {
         let mut buffer = Vec::new();
         write_stage(&mut buffer, BuildStage::PreparingBaseImage).unwrap();
         write_stage(&mut buffer, BuildStage::ProvisioningSystem).unwrap();
+        write_stage(&mut buffer, BuildStage::InjectingHarnessFiles).unwrap();
         write_stage(&mut buffer, BuildStage::InstallingHarness).unwrap();
         write_stage(&mut buffer, BuildStage::CapturingFilesystem).unwrap();
         write_stage(&mut buffer, BuildStage::PackagingExecutable).unwrap();
@@ -86,6 +89,7 @@ mod tests {
             concat!(
                 "==> Preparing the base image\n",
                 "==> Provisioning the system\n",
+                "==> Injecting harness files\n",
                 "==> Installing the harness\n",
                 "==> Capturing the filesystem\n",
                 "==> Packaging the executable\n",

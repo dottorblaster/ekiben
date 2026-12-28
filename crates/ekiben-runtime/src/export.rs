@@ -72,10 +72,10 @@ pub(crate) async fn export_with_plan(
         .memory(memory_mib)
         .pull_policy(PullPolicy::IfMissing)
         .registry(|registry| registry.auth(RegistryAuth::Anonymous));
-    let builder = if plan.is_empty() {
-        builder.disable_network()
-    } else {
+    let builder = if plan.requires_guest_network() {
         builder.network(|network| network.enabled(true).policy(NetworkPolicy::default()))
+    } else {
+        builder.disable_network()
     };
     let sandbox = builder
         .create()

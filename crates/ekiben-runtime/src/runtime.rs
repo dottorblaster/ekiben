@@ -358,6 +358,12 @@ impl Sandbox {
         &self.id
     }
 
+    pub(crate) fn raw(&self) -> Result<&MicrosandboxSandbox> {
+        self.inner
+            .as_ref()
+            .context("sandbox has already been destroyed")
+    }
+
     pub async fn exec(
         &self,
         command: impl Into<String>,
@@ -382,21 +388,6 @@ impl Sandbox {
             stdout,
             stderr,
         })
-    }
-
-    pub(crate) async fn exec_stream(
-        &self,
-        command: impl Into<String>,
-        args: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Result<microsandbox::ExecHandle> {
-        let inner = self
-            .inner
-            .as_ref()
-            .context("sandbox has already been destroyed")?;
-        inner
-            .exec_stream(command, args)
-            .await
-            .with_context(|| format!("failed to execute command in sandbox {}", self.id))
     }
 
     pub async fn exec_interactive(

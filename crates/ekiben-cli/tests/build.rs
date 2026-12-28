@@ -247,6 +247,123 @@ memory_mib = 1024
 
 #[test]
 #[ignore = "requires /dev/kvm and access to the alpine:latest OCI image"]
+fn builds_with_harness_files_and_restores_offline() {
+    let root = temp_root("harness-files");
+    let app = root.join("app");
+    let manifest = app.join("Ekiben.toml");
+    let output = root.join("harness-app");
+    fs::create_dir_all(app.join("harness").join("bin")).unwrap();
+    fs::create_dir_all(app.join("harness").join("data").join("nested")).unwrap();
+    fs::create_dir_all(app.join("harness").join("data").join(".git")).unwrap();
+    let tool = app.join("harness").join("bin").join("tool");
+    fs::write(&tool, "#!/bin/sh\nprintf embedded-tool\n").unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    let message = app
+        .join("harness")
+        .join("data")
+        .join("nested")
+        .join("message.txt");
+    fs::write(&message, b"embedded-data").unwrap();
+    fs::set_permissions(&message, fs::Permissions::from_mode(0o640)).unwrap();
+    fs::write(
+        app.join("harness").join("data").join(".git").join("config"),
+        b"secret",
+    )
+    .unwrap();
+    fs::write(app.join("harness").join("unrelated.txt"), b"unrelated").unwrap();
+    fs::write(
+        &manifest,
+        r#"[ekiben]
+name = "harness-app"
+version = "0.1.0"
+
+[system]
+image = "alpine:latest"
+setup = """
+#!/bin/sh
+mkdir -p /opt/ekiben
+printf setup > /opt/ekiben/setup
+"""
+
+[workload]
+entrypoint = "/bin/sh"
+
+[resources]
+cpus = 1
+memory_mib = 512
+
+[harness]
+install = """
+#!/bin/sh
+[ "$(cat /opt/ekiben/setup)" = "setup" ]
+[ -x /usr/local/bin/harness-tool ]
+[ "$(cat /opt/harness-data/nested/message.txt)" = "embedded-data" ]
+[ ! -e /opt/harness-data/.git ]
+[ ! -e /opt/harness-data/unrelated.txt ]
+/usr/local/bin/harness-tool > /opt/ekiben/tool-output
+"""
+
+[[harness.files]]
+source = "harness/bin/tool"
+target = "/usr/local/bin/harness-tool"
+
+[[harness.files]]
+source = "harness/data"
+target = "/opt/harness-data"
+"#,
+    )
+    .unwrap();
+
+    let build = isolated_build(&root)
+        .args(["build", "-f"])
+        .arg(&manifest)
+        .arg("--output")
+        .arg(&output)
+        .output()
+        .expect("failed to execute ekiben build");
+    assert!(
+        build.status.success(),
+        "build stderr: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let store = runtime_store(&root);
+    assert_eq!(sandbox_count(&store), 0);
+    assert_eq!(snapshot_group_count(&store), 0);
+
+    fs::remove_dir_all(&app).unwrap();
+
+    let run = Command::new(&output)
+        .args([
+            "-c",
+            "printf '%s:%s:%s:%s:%s' \"$(cat /opt/ekiben/setup)\" \"$(cat /opt/harness-data/nested/message.txt)\" \"$(cat /opt/ekiben/tool-output)\" \"$(stat -c %a /usr/local/bin/harness-tool)\" \"$(stat -c %a /opt/harness-data/nested/message.txt)\"",
+        ])
+        .env("XDG_DATA_HOME", root.join("run-data"))
+        .env("XDG_CACHE_HOME", root.join("run-cache"))
+        .env("HOME", root.join("run-home"))
+        .env_remove("MSB_PATH")
+        .env_remove("MSB_LIBKRUNFW_PATH")
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("HTTPS_PROXY", "http://127.0.0.1:1")
+        .env("ALL_PROXY", "http://127.0.0.1:1")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .output()
+        .expect("failed to execute built ekiben");
+    assert!(
+        run.status.success(),
+        "run stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(run.stdout).unwrap(),
+        "setup:embedded-data:embedded-tool:755:640"
+    );
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+#[ignore = "requires /dev/kvm and access to the alpine:latest OCI image"]
 fn failed_provisioning_does_not_publish_and_cleans_up() {
     let root = temp_root("provision-fail");
     let manifest = root.join("Ekiben.toml");
@@ -395,6 +512,11 @@ memory_mib = 512
         valid.replace("cpus = 1", "cpus = 0"),
         valid.replace("name = \"demo\"", "name = \"../bad\""),
         valid.replace("name = \"demo\"", ""),
+        format!("{valid}\n[harness]\n"),
+        format!("{valid}\n[[harness.files]]\nsource = \"harness/tool\"\ntarget = \"opt/tool\"\n"),
+        format!(
+            "{valid}\n[[harness.files]]\nsource = \"harness/tool\"\ntarget = \"/opt/../tool\"\n"
+        ),
     ];
 
     for contents in invalid_manifests {
