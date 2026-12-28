@@ -1,16 +1,16 @@
 use std::future::Future;
 
 use anyhow::{Context as _, Result, bail};
-use microsandbox::sandbox::{FsSetAttrs, Sandbox as MicrosandboxSandbox, SandboxFsOps};
+use microsandbox::sandbox::Sandbox as MicrosandboxSandbox;
 
-use crate::build_plan::BuildPlan;
-use crate::harness::{
-    HarnessCopyOp, HarnessFile, describe_copy_op, execute_copy_operations, harness_copy_operations,
-};
+use crate::config::BuildPlan;
+use crate::harness::HarnessFile;
 use crate::runtime::Sandbox;
 use crate::stream::stream_exec_output;
 
+mod harness;
 mod progress;
+use self::harness::inject_harness_files;
 pub(crate) use self::progress::{BuildProgress, BuildStage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,61 +75,6 @@ pub(crate) async fn execute_build_plan_on_raw(
         |files| async move { inject_harness_files(sandbox, &files).await },
     )
     .await
-}
-
-async fn inject_harness_files(sandbox: &MicrosandboxSandbox, files: &[HarnessFile]) -> Result<()> {
-    let operations = harness_copy_operations(files)?;
-    if operations.is_empty() {
-        return Ok(());
-    }
-    let fs = sandbox.fs();
-    execute_copy_operations(operations, |operation| {
-        let fs = fs.clone();
-        async move { apply_harness_copy_operation(&fs, operation).await }
-    })
-    .await
-}
-
-async fn apply_harness_copy_operation(fs: &SandboxFsOps, operation: HarnessCopyOp) -> Result<()> {
-    let description = describe_copy_op(&operation);
-    match operation {
-        HarnessCopyOp::EnsureDir { path } => ensure_guest_dir(fs, &path)
-            .await
-            .with_context(|| format!("failed to {description}")),
-        HarnessCopyOp::CopyFile { source, target } => fs
-            .copy_from_host(&source, &target)
-            .await
-            .with_context(|| format!("failed to {description}")),
-        HarnessCopyOp::SetMode { path, mode } => fs
-            .set_stat(
-                &path,
-                true,
-                FsSetAttrs {
-                    mode: Some(mode),
-                    ..Default::default()
-                },
-            )
-            .await
-            .with_context(|| format!("failed to {description}")),
-    }
-}
-
-async fn ensure_guest_dir(fs: &SandboxFsOps, path: &str) -> Result<()> {
-    let mut current = String::new();
-    for component in path.split('/').filter(|component| !component.is_empty()) {
-        current.push('/');
-        current.push_str(component);
-        if !fs
-            .exists(&current)
-            .await
-            .with_context(|| format!("failed to inspect guest directory {current}"))?
-        {
-            fs.mkdir(&current)
-                .await
-                .with_context(|| format!("failed to create guest directory {current}"))?;
-        }
-    }
-    Ok(())
 }
 
 async fn execute_steps<E, H, FutE, FutH>(

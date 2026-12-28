@@ -1,5 +1,4 @@
 mod build;
-mod build_plan;
 mod bundle;
 mod cache;
 mod config;
@@ -15,9 +14,8 @@ mod volume;
 mod workspace;
 
 pub use build::execute_build_plan;
-pub use build_plan::BuildPlan;
 pub use bundle::{BundledEkiben, EkibenManifest, build_ekiben};
-pub use config::BuildConfig;
+pub use config::{BuildConfig, BuildPlan};
 pub use definition::{
     BuildOverrides, EkibenDefinition, EkibenMetadata, HarnessDefinition, HarnessFileDefinition,
     ResourcesDefinition, SystemDefinition, WorkloadDefinition, resolve_build_config,

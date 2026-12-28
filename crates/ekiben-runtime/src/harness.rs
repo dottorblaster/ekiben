@@ -1,6 +1,4 @@
-use std::collections::HashSet;
 use std::fs;
-use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -13,14 +11,7 @@ pub struct HarnessFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum HarnessCopyOp {
-    EnsureDir { path: String },
-    CopyFile { source: PathBuf, target: String },
-    SetMode { path: String, mode: u32 },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum HarnessEntry {
+pub(crate) enum HarnessEntry {
     Directory {
         target: String,
         mode: u32,
@@ -96,7 +87,7 @@ pub(crate) fn resolve_harness_file(
     Ok(file)
 }
 
-fn collect_harness_entries(file: &HarnessFile) -> Result<Vec<HarnessEntry>> {
+pub(crate) fn collect_harness_entries(file: &HarnessFile) -> Result<Vec<HarnessEntry>> {
     let metadata = fs::symlink_metadata(&file.source)
         .with_context(|| format!("failed to inspect harness file {}", file.source.display()))?;
     let file_type = metadata.file_type();
@@ -119,12 +110,7 @@ fn collect_harness_entries(file: &HarnessFile) -> Result<Vec<HarnessEntry>> {
     }
 
     let mut entries = Vec::new();
-    collect_directory(
-        &file.source,
-        &file.target,
-        metadata.permissions().mode() & 0o777,
-        &mut entries,
-    )?;
+    collect_directory(&file.source, &file.target, mode, &mut entries)?;
     Ok(entries)
 }
 
@@ -184,97 +170,9 @@ fn collect_directory(
     Ok(())
 }
 
-pub(crate) fn harness_copy_operations(files: &[HarnessFile]) -> Result<Vec<HarnessCopyOp>> {
-    let mut operations = Vec::new();
-    let mut ensured = HashSet::new();
-    let mut directory_modes = Vec::new();
-
-    for file in files {
-        for entry in collect_harness_entries(file)? {
-            match entry {
-                HarnessEntry::Directory { target, mode } => {
-                    ensure_dir_operation(&target, &mut ensured, &mut operations);
-                    directory_modes.push((target, mode));
-                }
-                HarnessEntry::File {
-                    source,
-                    target,
-                    mode,
-                } => {
-                    if let Some(parent) = guest_parent(&target) {
-                        ensure_dir_operation(parent, &mut ensured, &mut operations);
-                    }
-                    operations.push(HarnessCopyOp::CopyFile {
-                        source,
-                        target: target.clone(),
-                    });
-                    operations.push(HarnessCopyOp::SetMode { path: target, mode });
-                }
-            }
-        }
-    }
-
-    for (path, mode) in directory_modes.into_iter().rev() {
-        operations.push(HarnessCopyOp::SetMode { path, mode });
-    }
-    Ok(operations)
-}
-
-fn ensure_dir_operation(
-    path: &str,
-    ensured: &mut HashSet<String>,
-    operations: &mut Vec<HarnessCopyOp>,
-) {
-    if path == "/" || !ensured.insert(path.to_owned()) {
-        return;
-    }
-    operations.push(HarnessCopyOp::EnsureDir {
-        path: path.to_owned(),
-    });
-}
-
-fn guest_parent(path: &str) -> Option<&str> {
-    let index = path.rfind('/')?;
-    if index == 0 {
-        None
-    } else {
-        Some(&path[..index])
-    }
-}
-
-pub(crate) fn describe_copy_op(operation: &HarnessCopyOp) -> String {
-    match operation {
-        HarnessCopyOp::EnsureDir { path } => format!("create guest directory {path}"),
-        HarnessCopyOp::CopyFile { source, target } => {
-            format!("copy {} to {target}", source.display())
-        }
-        HarnessCopyOp::SetMode { path, mode } => {
-            format!("set mode {mode:o} on {path}")
-        }
-    }
-}
-
-pub(crate) async fn execute_copy_operations<F, Fut>(
-    operations: Vec<HarnessCopyOp>,
-    mut apply: F,
-) -> Result<()>
-where
-    F: FnMut(HarnessCopyOp) -> Fut,
-    Fut: Future<Output = Result<()>>,
-{
-    for operation in operations {
-        let description = describe_copy_op(&operation);
-        apply(operation)
-            .await
-            .with_context(|| format!("failed to copy harness files: {description}"))?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::{Arc, Mutex};
 
     use super::*;
 
@@ -341,39 +239,40 @@ mod tests {
             source,
             target: "/opt/harness".into(),
         };
-        let operations = harness_copy_operations(&[file]).unwrap();
+        let entries = collect_harness_entries(&file).unwrap();
 
-        let copied: Vec<_> = operations
+        let paths: Vec<_> = entries
             .iter()
-            .filter_map(|operation| match operation {
-                HarnessCopyOp::CopyFile { source, target } => Some((
-                    source.file_name().unwrap().to_str().unwrap(),
-                    target.clone(),
-                )),
-                _ => None,
+            .map(|entry| match entry {
+                HarnessEntry::Directory { target, .. } => target.clone(),
+                HarnessEntry::File { target, .. } => target.clone(),
             })
             .collect();
         assert_eq!(
-            copied,
-            vec![
-                ("tool", "/opt/harness/bin/tool".to_owned()),
-                ("a.txt", "/opt/harness/data/nested/a.txt".to_owned()),
+            paths,
+            [
+                "/opt/harness",
+                "/opt/harness/bin",
+                "/opt/harness/bin/tool",
+                "/opt/harness/data",
+                "/opt/harness/data/nested",
+                "/opt/harness/data/nested/a.txt",
             ]
         );
-        assert!(operations.iter().any(|operation| matches!(
-            operation,
-            HarnessCopyOp::EnsureDir { path } if path == "/opt/harness/data/nested"
-        )));
-        let file_mode = operations.iter().find_map(|operation| match operation {
-            HarnessCopyOp::SetMode { path, mode } if path == "/opt/harness/bin/tool" => Some(*mode),
-            _ => None,
-        });
-        assert_eq!(file_mode, Some(0o755));
-        let directory_mode = operations.iter().find_map(|operation| match operation {
-            HarnessCopyOp::SetMode { path, mode } if path == "/opt/harness/data" => Some(*mode),
-            _ => None,
-        });
-        assert_eq!(directory_mode, Some(0o755 & 0o777));
+        let modes: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                HarnessEntry::File { target, mode, .. } => Some((target.as_str(), *mode)),
+                HarnessEntry::Directory { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            modes,
+            [
+                ("/opt/harness/bin/tool", 0o755),
+                ("/opt/harness/data/nested/a.txt", 0o640),
+            ]
+        );
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -390,7 +289,7 @@ mod tests {
             source: source.clone(),
             target: "/opt/harness".into(),
         };
-        assert!(harness_copy_operations(&[file]).is_err());
+        assert!(collect_harness_entries(&file).is_err());
 
         std::fs::remove_file(source.join("escape")).unwrap();
         let socket = std::os::unix::net::UnixListener::bind(source.join("socket")).unwrap();
@@ -398,7 +297,7 @@ mod tests {
             source,
             target: "/opt/harness".into(),
         };
-        assert!(harness_copy_operations(&[file]).is_err());
+        assert!(collect_harness_entries(&file).is_err());
         drop(socket);
 
         let link_root = root.join("link");
@@ -407,83 +306,8 @@ mod tests {
             source: link_root,
             target: "/opt/link".into(),
         };
-        assert!(harness_copy_operations(&[file]).is_err());
+        assert!(collect_harness_entries(&file).is_err());
 
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[tokio::test]
-    async fn executes_copy_operations_with_permissions_and_directories() {
-        let root = temp_root("execute");
-        let source = root.join("harness");
-        write_file(&source.join("bin").join("tool"), b"tool-bytes", 0o755);
-        write_file(&source.join("share").join("message.txt"), b"message", 0o644);
-
-        let file = HarnessFile {
-            source: source.clone(),
-            target: "/opt/harness".into(),
-        };
-        let operations = harness_copy_operations(&[file]).unwrap();
-
-        #[derive(Default)]
-        struct Guest {
-            directories: HashSet<String>,
-            files: std::collections::HashMap<String, Vec<u8>>,
-            modes: std::collections::HashMap<String, u32>,
-        }
-
-        let guest = Arc::new(Mutex::new(Guest::default()));
-        execute_copy_operations(operations, |operation| {
-            let guest = Arc::clone(&guest);
-            match operation {
-                HarnessCopyOp::EnsureDir { path } => {
-                    let mut guest = guest.lock().unwrap();
-                    let mut current = String::new();
-                    for component in path.split('/').filter(|component| !component.is_empty()) {
-                        current.push('/');
-                        current.push_str(component);
-                        guest.directories.insert(current.clone());
-                    }
-                }
-                HarnessCopyOp::CopyFile { source, target } => {
-                    let contents = fs::read(source).unwrap();
-                    guest.lock().unwrap().files.insert(target, contents);
-                }
-                HarnessCopyOp::SetMode { path, mode } => {
-                    guest.lock().unwrap().modes.insert(path, mode);
-                }
-            }
-            async { Ok(()) }
-        })
-        .await
-        .unwrap();
-
-        let guest = guest.lock().unwrap();
-        assert!(guest.directories.contains("/opt/harness/bin"));
-        assert!(guest.directories.contains("/opt/harness/share"));
-        assert_eq!(
-            guest.files.get("/opt/harness/bin/tool").map(Vec::as_slice),
-            Some(b"tool-bytes".as_slice())
-        );
-        assert_eq!(
-            guest
-                .files
-                .get("/opt/harness/share/message.txt")
-                .map(Vec::as_slice),
-            Some(b"message".as_slice())
-        );
-        assert_eq!(guest.modes.get("/opt/harness/bin/tool"), Some(&0o755));
-        assert_eq!(
-            guest.modes.get("/opt/harness/share/message.txt"),
-            Some(&0o644)
-        );
-
-        let dir_mode = fs::metadata(source.join("bin"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(guest.modes.get("/opt/harness/bin"), Some(&dir_mode));
         fs::remove_dir_all(root).unwrap();
     }
 }

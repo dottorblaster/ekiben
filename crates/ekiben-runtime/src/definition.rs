@@ -4,8 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 
-use crate::build_plan::BuildPlan;
-use crate::config::{BuildConfig, validate_appliance_settings, validate_output_name};
+use crate::config::{BuildConfig, BuildPlan, validate_appliance_settings, validate_output_name};
 use crate::harness::{canonical_harness_target, resolve_harness_file, validate_harness_source};
 use crate::volume::VolumeDefinition;
 use crate::workspace::WorkspaceDefinition;

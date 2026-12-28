@@ -6,7 +6,7 @@ use microsandbox::sandbox::PullPolicy;
 use microsandbox::{NetworkPolicy, RegistryAuth};
 
 use crate::build::{BuildProgress, BuildStage, execute_build_plan_on_raw};
-use crate::build_plan::BuildPlan;
+use crate::config::BuildPlan;
 use crate::config::validate_resources;
 use crate::provisioning::{default_home, provision_embedded};
 use crate::runtime::unique_sandbox_id;
